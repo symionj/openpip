@@ -166,13 +166,8 @@ final class Preview {
     func setCrop(_ rect: CGRect) { canvas.setCrop(rect) }
     func setCapture(_ capture: CapturedWindow) { canvas.capture = capture }
     func setTarget(_ target: WindowTarget?) { canvas.setTarget(target) }
-    func reveal() { canvas.reveal() }
     func reselect() { canvas.onReselect?() }
     func watch(_ check:@escaping () -> Bool) { canvas.liveCheck = check }
-    var onSetup: (() -> Void)? {
-        get { canvas.onSetup }
-        set { canvas.onSetup = newValue }
-    }
     var onReturn: (() -> Void)? {
         get {canvas.onReturn}
         set {canvas.onReturn = newValue}
@@ -330,17 +325,15 @@ private final class PreviewCanvas: NSView {
         controls.addSubview(handle)
         notice.identifier = NSUserInterfaceItemIdentifier("sourceNotice")
         notice.isBordered = false
-        notice.title = "Waiting · Show source ↗"
         notice.font = .systemFont(ofSize:12,weight:.medium)
         notice.contentTintColor = .white
         notice.wantsLayer = true
         notice.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.90).cgColor
         notice.layer?.cornerRadius = 13
-        notice.toolTip = "The source hasn’t sent a new picture. Click to return to it."
         notice.frame = CGRect(x:(bounds.width-160)/2,y:9,width:160,height:28)
         notice.autoresizingMask = [.minXMargin,.maxXMargin,.maxYMargin]
         notice.target = self
-        notice.action = #selector(sourceOptions)
+        notice.action = #selector(retryCapture)
         notice.isHidden = true
         addSubview(notice)
         grips.fillColor = nil
@@ -395,17 +388,13 @@ private final class PreviewCanvas: NSView {
         updateInteractionButton()
     }
     var onReturn: (() -> Void)?
-    var onSetup: (() -> Void)?
     var onMissing: (() -> Void)?
     private var missingChecks = 0
     private var pictureActivity = PictureActivity()
-    private var still = false
-    private var hovering = false
     private var monitor: Task<Void,Never>?
     private let notice = PreviewButton()
     var liveCheck: (() -> Bool)?
     private var away = false
-    private var confirming = false
     private var interruption: String?
     private var retry: (() -> Void)?
     private func canSendInput(to state: WindowTarget.State?) -> Bool {
@@ -422,13 +411,11 @@ private final class PreviewCanvas: NSView {
         }
         interruption = message
         self.retry = retry
+        updateNotice()
         missingChecks = 0
         pictureActivity = PictureActivity()
-        still = false
         away = false
-        confirming = false
         updateInteractionButton()
-        updateNotice()
     }
     private var clicked = false
     private var press: (target: WindowTarget, offset: CGPoint, count: Int)?
@@ -488,44 +475,14 @@ private final class PreviewCanvas: NSView {
         if window?.isKeyWindow == true { window?.resignKey() }
         interactive = false
         updateInteractionButton()
-        updateNotice()
     }
 
-    @objc func reveal() {
-        releaseInput()
-        window?.resignKey()
-        target?.reveal()
-    }
-    @objc private func sourceOptions() {
-        if interruption != nil { retry?(); return }
-        guard let onSetup else { reveal(); return }
-        releaseInput()
-        window?.resignKey()
-        onSetup()
-    }
+    @objc private func retryCapture() { retry?() }
     private func updateNotice() {
-        if let interruption {
-            notice.title = interruption
-            notice.isEnabled = retry != nil
-            notice.toolTip = interruption
-            notice.isHidden = false
-            return
-        }
-        if interactive && confirming {
-            notice.title = "Checking picture…"
-            notice.toolTip = "Waiting for the picture to change before sending input."
-            notice.isEnabled = false
-            notice.isHidden = false
-            return
-        }
-        notice.isEnabled = true
-        let visible = away || (still && (hovering || interactive))
-        notice.isHidden = !visible
-        guard visible else { return }
-        let status = away ? "Waiting" : "No change"
-        notice.title = status + (onSetup == nil ? " · Show source ↗" : " · Keep live…")
-        notice.toolTip = onSetup == nil ? "Return to the original window." :
-            "See how to keep this app drawing across desktops, or return to its window."
+        notice.isHidden = interruption == nil
+        notice.isEnabled = retry != nil
+        notice.title = interruption ?? ""
+        notice.toolTip = interruption
     }
     private func checkDesktop() {
         guard let target, interruption == nil else { return }
@@ -542,16 +499,14 @@ private final class PreviewCanvas: NSView {
             let signature = video.sampleBufferRenderer.displayedPixelBuffer().flatMap {
                 PictureActivity.sample($0, video: video.frame, viewport: viewport.bounds.size)
             }
-            still = pictureActivity.unchanged(signature, at: ProcessInfo.processInfo.systemUptime)
+            _ = pictureActivity.unchanged(signature, at: ProcessInfo.processInfo.systemUptime)
             unavailable = signature == nil
         } else {
             if here || state == nil { pictureActivity = PictureActivity() }
             else { _ = pictureActivity.unchanged(nil, at: ProcessInfo.processInfo.systemUptime) }
-            still = false
         }
         let returned = here && away
         away = unavailable
-        confirming = !here && !away && !still && !pictureActivity.observedChange
         if !canSendInput(to: state) {
             // Never send new events to an unverified picture. Keep an existing
             // text focus through short gaps and still frames. A genuine loss
@@ -562,7 +517,6 @@ private final class PreviewCanvas: NSView {
                 if window?.isKeyWindow == true { window?.resignKey() }
             }
         }
-        updateNotice()
         if returned { onReturn?() }
     }
     override func viewDidMoveToWindow() {
@@ -738,8 +692,6 @@ private final class PreviewCanvas: NSView {
         hover = area
     }
     private func fade(_ visible: Bool) {
-        hovering = visible
-        updateNotice()
         NSAnimationContext.runAnimationGroup { context in
             context.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.16
             context.timingFunction = CAMediaTimingFunction(name:.easeOut)

@@ -89,7 +89,6 @@ final class Pinlight: NSObject, NSApplicationDelegate {
     @objc private func workspaceChanged() {
         pin?.refresh()
     }
-    @objc private func showSource() { pin?.panel.reveal() }
     @objc private func refreshPreview() { pin?.refresh(force:true) }
     private func options() {
         let menu = NSMenu()
@@ -126,7 +125,6 @@ final class Pinlight: NSObject, NSApplicationDelegate {
             menu.items.last?.submenu = apps
         }
         if pin != nil {
-            add("Show Source Window", #selector(showSource))
             add("Refresh Preview", #selector(refreshPreview))
             add("Close Preview", #selector(stop))
         }
@@ -158,10 +156,9 @@ final class Pinlight: NSObject, NSApplicationDelegate {
         prepare(item)
     }
 
-    private func prepare(_ item: LiveApp, from target: WindowTarget? = nil) {
+    private func prepare(_ item: LiveApp) {
         guard !launching else { return }
         let running = item.running
-        if let target, running.first?.processIdentifier != target.pid || target.frame() == nil { return }
         if let active = prepared[item.id], !active.isTerminated {
             alert("\(item.name) started with background drawing", "Keep the window open and unminimized. For a browser tab, keep the tab selected in its own window. Protected video and some apps can still pause.")
             return
@@ -183,10 +180,8 @@ final class Pinlight: NSObject, NSApplicationDelegate {
         prompt.informativeText = message
         prompt.addButton(withTitle: "Cancel")
         prompt.addButton(withTitle: "\(action) \(item.name)")
-        if target != nil { prompt.addButton(withTitle: "Show Source") }
         NSApp.activate(ignoringOtherApps: true)
         let choice = prompt.runModal()
-        if choice == .alertThirdButtonReturn { target?.reveal(); return }
         guard choice == .alertSecondButtonReturn else { return }
         launching = true
         Task {
@@ -300,13 +295,6 @@ final class Pinlight: NSObject, NSApplicationDelegate {
             candidate.onUserStop = { [weak self, weak candidate] in
                 guard let self, let candidate, self.pin === candidate else { return }
                 self.stop()
-            }
-            if let url = NSRunningApplication(processIdentifier:target.pid)?.bundleURL,
-               let item = LiveApp(url), prepared[item.id]?.processIdentifier != target.pid {
-                panel.onSetup = { [weak self, weak candidate] in
-                    guard let self, let candidate, self.pin === candidate else { return }
-                    self.prepare(item, from: target)
-                }
             }
             try await candidate.connect()
             guard generation == token, pending === candidate else { candidate.close(); return }

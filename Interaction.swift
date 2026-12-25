@@ -146,31 +146,3 @@ extension WindowTarget {
         return true
     }
 }
-
-extension WindowTarget {
-    // A window on a different Space can keep a valid ID and stale coordinates.
-    // Raise only the original window. Never repeat a click after switching Spaces.
-    @MainActor func reveal() {
-        guard frame() != nil, let app = NSRunningApplication(processIdentifier:pid) else {return}
-        let root = AXUIElementCreateApplication(pid)
-        var windows: CFTypeRef?
-        AXUIElementSetMessagingTimeout(root,0.25)
-        AXUIElementCopyAttributeValue(root,kAXWindowsAttribute as CFString,&windows)
-        var candidates = windows as? [AXUIElement] ?? []
-        var current: CFTypeRef?
-        if AXUIElementCopyAttributeValue(root,kAXFocusedWindowAttribute as CFString,&current) == .success,
-           let current, CFGetTypeID(current) == AXUIElementGetTypeID() {
-            candidates.append(current as! AXUIElement)
-        }
-        let window = candidates.first { candidate in
-            var number:CGWindowID = 0
-            return Self.getID?(candidate,&number) == .success && number == id
-        }
-        if app.isHidden {app.unhide()}
-        if let window {
-            AXUIElementSetAttributeValue(window,kAXMinimizedAttribute as CFString,kCFBooleanFalse)
-            AXUIElementPerformAction(window,kAXRaiseAction as CFString)
-        }
-        app.activate(options:[])
-    }
-}

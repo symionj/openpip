@@ -30,9 +30,9 @@ This works for the current launch. Repeat after quitting the source app. It can 
 
 The menu uses the Chromium launch option `--disable-backgrounding-occluded-windows`. It lists supported browser families and running apps that look like Electron or Chromium apps. Each app decides whether to honor the option. Safari, protected video, minimized windows and apps that pause themselves may still stop updating.
 
-On another desktop, Pinlight waits for the selected area to change before sending input. If the picture stops changing for three seconds, input pauses again. This can happen with a still page too. **No change** appears during interaction or when you hover. **Keep live…** offers setup for compatible apps, and **Show source** takes you back to the window. Pinlight checks the selected area locally and saves no images.
+On another desktop, Pinlight waits for the selected area to change before sending input. If the picture stops changing for three seconds, input pauses again. This can happen with a still page too. The picture stays clear while Pinlight waits for changes. Pinlight checks the selected area locally and saves no images.
 
-When the source stops supplying frames, Pinlight shows **Waiting** and requests another picture from the same window. Right-click the menu bar icon and choose **Refresh Preview** to try again.
+When the source stops supplying frames, Pinlight requests another picture from the same window. Right-click the menu bar icon and choose **Refresh Preview** to try again.
 
 If the connection drops, Pinlight pauses input and remembers your pointer setting. It retries once after a temporary error. Click **Retry** if needed, or **Reselect** if the window closed. After reconnecting, click a text field to type again. You can switch the pointer off even while reconnecting. Stopping capture yourself ends the preview.
 

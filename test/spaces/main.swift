@@ -162,7 +162,7 @@ func test() async -> Int32 {
         panel.setCrop(moving.offsetBy(dx: 0.64, dy: 0))
         await wait(4.2)
         guard !target.onDesktop, session.feed?.receivingFrames == true,
-              !notice.isHidden, notice.title.contains("No change") else {
+              notice.isHidden, notice.title.isEmpty else {
             print("Expected still crop with active stream", target.onDesktop, notice.isHidden, notice.title)
             throw Failure.staleInput
         }
@@ -181,7 +181,7 @@ func test() async -> Int32 {
         panel.setCrop(moving)
         await wait(1.2)
         guard !target.onDesktop, notice.isHidden, session.feed?.receivingFrames == true else { throw Failure.frozen }
-        print("PASS moving selection clears the notice")
+        print("PASS no source prompt while still or moving")
         if switched {
             driver.toggleFullScreen(nil)
             await wait(1.3)
