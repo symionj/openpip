@@ -1,10 +1,39 @@
-set -eu
+set -euo pipefail
 dir=$(mktemp -d "${TMPDIR:-/tmp}/pinlight-input.XXXXXX")
-swiftc -target arm64-apple-macos15.0 test/input/main.swift Interaction.swift Preview.swift -o "$dir/check"
+swiftc -target arm64-apple-macos15.0 test/input/main.swift Interaction.swift Preview.swift Capture.swift -o "$dir/check"
 cd "$dir"
-echo '<title>Ready</title><input style="position:fixed;inset:0;width:100%;height:100%" onclick="document.title=\x27Clicked\x27" oninput="document.title=this.value">' | sed "s/\\\\x27/'/g" > page.html
-"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --user-data-dir="$PWD/profile" --no-first-run --no-default-browser-check --disable-background-networking "file://$PWD/page.html" >test.log 2>&1 &
+cat > page.html <<'HTML'
+<!doctype html>
+<title>Pinlight Ready</title>
+<style>
+body { margin: 0; background: #161b22; }
+input { position:fixed; inset:0; width:100%; height:100%; border:0; background:#132d33; color:white; font:24px system-ui; }
+</style>
+<input id="field" placeholder="Pinlight test field">
+<script>
+const field = document.getElementById('field');
+function show(label, event) {
+    document.title = 'Pinlight ' + label + ' ' + (event.screenX - window.screenX) + ' ' + (event.screenY - window.screenY);
+}
+let pressed = false;
+field.onmousedown = () => pressed = true;
+field.onmouseup = () => pressed = false;
+field.onmousemove = event => show(pressed ? 'Drag' : 'Hover', event);
+field.onclick = event => show('Click', event);
+field.onwheel = event => show('Wheel', event);
+field.oninput = () => document.title = 'Pinlight Typed ' + field.value;
+</script>
+HTML
+# AppKit routes hover to the window under the pointer. Start the test window
+# there without moving the user's cursor or bringing their browsing session forward.
+position=$(swift -e 'import AppKit
+let mouse = NSEvent.mouseLocation
+let screen = CGDisplayBounds(CGMainDisplayID())
+let x = min(max(0, mouse.x - 405), max(0, screen.width - 810))
+let y = min(max(0, screen.height - mouse.y - 335), max(0, screen.height - 670))
+print("\(Int(x)),\(Int(y))")')
+"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --user-data-dir="$PWD/profile" --no-first-run --no-default-browser-check --disable-background-networking --window-size=810,670 --window-position="$position" "file://$PWD/page.html" >test.log 2>&1 &
 pid=$!
-trap 'kill -TERM "$pid" || true' EXIT
+trap 'kill -TERM "$pid" 2>/dev/null || true' EXIT
 sleep 2
 ./check "$pid"

@@ -118,9 +118,9 @@ final class Pinlight: NSObject, NSApplicationDelegate {
 
         To keep a page live, Option-click Pinlight with a Chrome or Safari tab open. Draw inside the new window. Leave that window open and use your other tabs in the original window.
 
-        Click inside your preview to interact, then type in the field you clicked. Scroll normally. Escape releases keyboard focus.
+        Your preview starts live and view-only. Hover over it and click the pointer at the top to turn on clicks, scrolling and typing. Click it again to keep watching without sending input.
 
-        Drag the dotted handle or Option-drag anywhere to move. Double-click the handle to zoom. Drag a corner or edge to resize.
+        Drag anywhere to move while watching. When the pointer is green, use the dotted handle to move or double-click it to zoom. Drag a corner to resize. Escape releases the keyboard.
 
         Keep the source open. If another desktop stops supplying frames, click Show Source Window to return to it. Some apps block background input.
 
@@ -202,7 +202,7 @@ final class Pinlight: NSObject, NSApplicationDelegate {
                 onReselect:{ [weak self] in self?.selectArea() })
             panel.setCrop(crop)
             panel.setTarget(target)
-            let session = Feed(panel.video) { [weak self] error in
+            let session = Feed(panel) { [weak self] error in
                 guard let self, self.generation == token else { return }
                 self.stop()
             }

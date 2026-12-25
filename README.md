@@ -6,12 +6,14 @@ Pinlight is a Mac menu bar app that keeps part of a window live above your other
 
 Click the menu bar icon and draw a box inside one app window. Escape cancels the selection. The preview fades in at its final size. Regular selection leaves the source window, full-screen state and display layout alone.
 
-- Click or scroll directly. Click a text field to type. A teal border shows keyboard focus. Escape or clicking away releases it.
-- Drag the dotted handle or Option-drag anywhere to move the preview. Double-click the handle to zoom and restore.
+- Each new preview starts **live and view-only**. Drag anywhere to move it, or double-click to zoom and restore.
+- Hover over the preview and click the **pointer** at the top to interact. When it turns green, you can click, drag, scroll, and click a text field to type. A teal border shows keyboard focus. Escape or clicking away releases the keyboard.
+- Click the pointer again to stop sending input. The picture keeps updating either way.
+- While interacting, drag the dotted handle or Option-drag anywhere to move the preview. Double-click the handle to zoom and restore.
 - Drag an edge or corner to resize. Hover for close and reselect buttons.
 - Right-click the menu bar icon to change icons, refresh, or enable Open at Login.
 
-Pinlight only forwards keys while the preview has focus and the original app reports that the pinned window is its focused window. Some apps ignore background input. Background clicks and window verification use undocumented macOS functions that may change in future releases.
+Pinlight only forwards keys while interaction is on, the preview has focus, and the original app reports that the pinned window is its focused window. Some apps ignore background input. Chrome may ignore hover while it is in the background or the real pointer is outside its window. Pinlight leaves your real pointer in place. Background clicks and window verification use undocumented macOS functions that may change in future releases.
 
 ## Keeping a tab live
 
@@ -19,7 +21,7 @@ In Chrome, open the page with at least one other tab in the same window. Option-
 
 This uses the browser’s English menu command and Accessibility. Safari can also work when it offers the same command. For other browsers, move the tab to its own window first, then use Select Area. Regular Select Area follows a window, including changes to its active tab.
 
-Pinlight stays above other windows across desktops. When the source stops updating, Pinlight requests fresh frames from the same window. If a source on a different desktop stops supplying frames, click **Show source window** to return to it. Clicks on the paused picture are ignored. Only the Show Source button switches desktops. To avoid desktop switches, keep both apps in ordinary windows on the same desktop. Right-click the icon and choose **Refresh Preview** to retry manually. A page or app that stops drawing in the background, protected video, or a minimized window can still stop supplying frames.
+Pinlight stays above other windows across desktops. When the source stops updating, Pinlight requests fresh frames from the same window. If a source on a different desktop stops supplying frames, Pinlight shows **Waiting** and ignores clicks on the stale picture. Click **Show source** to return to it, or right-click the menu bar icon and choose **Refresh Preview** to retry. To avoid desktop switches, keep both apps in ordinary windows on the same desktop. A page or app that stops drawing in the background, protected video, or a minimized window can still stop supplying frames.
 
 ## Building
 
@@ -31,7 +33,7 @@ Screen Recording permission is required for live previews. Accessibility is requ
 
 Run these commands from the repo folder in a Mac desktop session. The tests briefly display their own windows.
 
-- `bash test/run` checks resizing, cropping, live rendering, pause and resume.
+- `bash test/run` checks resizing, pointer alignment, the toolbar and live color changes with interaction off and on. It also resizes the test source to check that empty padding stays out of the picture.
 - `bash test/cross` sends a click and scroll to a separate test window. Check for both click and wheel messages at (23, 140). This test needs permission to send events.
 - `bash test/browser/run` starts an isolated Chrome profile with local test pages, detaches a tab and verifies that its preview changes color behind another window. This needs Screen Recording and Accessibility.
-- `bash test/input/run` checks clicking, typing and focus release against a covered Chrome text field in an isolated profile.
+- `bash test/input/run` checks pointer movement in active Chrome, then covers a test window to verify scrolling, dragging, clicking, typing and focus release. It uses an isolated profile with a local page.

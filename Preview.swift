@@ -1,11 +1,65 @@
 import AppKit
 import AVFoundation
 
+// ScreenCaptureKit can pad the right and bottom of a frame after a resize.
+// These rectangles use a top-left origin, measured as fractions of the image.
+struct CapturedWindow: Equatable {
+    let content: CGRect
+    let size: CGSize
+}
+
+// Compute both the video layer and input coordinates from the same crop.
+// In the AppKit view, the origin is at the bottom left.
+struct PreviewLayout {
+    let viewport: CGRect
+    let video: CGRect
+    let window: CGRect
+
+    init(bounds: CGRect, selection: CGSize, crop: CGRect, capture: CapturedWindow?) {
+        let content = capture?.content ?? CGRect(x: 0, y: 0, width: 1, height: 1)
+        var region = crop
+        var ratio = selection.width / selection.height
+        if let size = capture?.size {
+            if crop.width >= 0.999 && crop.height >= 0.999 {
+                // A whole-window pin should still show the whole window.
+                ratio = size.width / size.height
+            } else {
+                // Keep a chat pinned to the right or a toolbar pinned to the top.
+                // Preserve the selected size in points while it fits.
+                let scale = min(1, size.width / selection.width, size.height / selection.height)
+                let width = min(1, selection.width * scale / size.width)
+                let height = min(1, selection.height * scale / size.height)
+                func anchor(_ offset: CGFloat, _ length: CGFloat) -> CGFloat {
+                    length >= 0.999 ? 0.5 : min(1, max(0, offset / (1 - length)))
+                }
+                region = CGRect(x: (1 - width) * anchor(crop.minX, crop.width),
+                                y: (1 - height) * anchor(crop.minY, crop.height),
+                                width: width, height: height)
+            }
+        }
+        let width = min(bounds.width, bounds.height * ratio)
+        let height = width / ratio
+        viewport = CGRect(x: bounds.midX - width / 2, y: bounds.midY - height / 2,
+                          width: width, height: height)
+        let fullWidth = width / region.width
+        let fullHeight = height / region.height
+        window = CGRect(x: viewport.minX - region.minX * fullWidth,
+                        y: viewport.minY - (1 - region.maxY) * fullHeight,
+                        width: fullWidth, height: fullHeight)
+        let videoWidth = fullWidth / content.width
+        let videoHeight = fullHeight / content.height
+        video = CGRect(x: window.minX - viewport.minX - content.minX * videoWidth,
+                       y: window.minY - viewport.minY - (1 - content.maxY) * videoHeight,
+                       width: videoWidth, height: videoHeight)
+    }
+}
+
 @MainActor
 final class Preview {
     private let panel: NSPanel
     private let canvas: PreviewCanvas
     var video: AVSampleBufferDisplayLayer { canvas.video }
+    var sourceSize: CGSize? { canvas.sourceSize }
 
     init(screen: NSScreen, selection: CGRect, onClose: @escaping () -> Void,
          onReselect: @escaping () -> Void) {
@@ -29,7 +83,7 @@ final class Preview {
                         styleMask: [.borderless, .nonactivatingPanel],
                         backing: .buffered, defer: false)
         canvas = PreviewCanvas(frame: NSRect(origin: .zero, size: size))
-        canvas.sourceRatio = selection.width / max(selection.height, 1)
+        canvas.selection = selection.size
         canvas.onClose = onClose
         canvas.onReselect = onReselect
         panel.title = "Live Preview"
@@ -38,6 +92,7 @@ final class Preview {
         panel.hasShadow = true
         panel.isReleasedWhenClosed = false
         panel.hidesOnDeactivate = false
+        panel.becomesKeyOnlyIfNeeded = true
         panel.level = .floating
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .canJoinAllApplications, .stationary, .ignoresCycle]
         panel.acceptsMouseMovedEvents = true
@@ -47,6 +102,7 @@ final class Preview {
     }
 
     func setCrop(_ rect: CGRect) { canvas.setCrop(rect) }
+    func setCapture(_ capture: CapturedWindow) { canvas.capture = capture }
     func setTarget(_ target: WindowTarget?) { canvas.setTarget(target) }
     func reveal() { canvas.reveal() }
     func watch(_ check:@escaping () -> Bool) { canvas.liveCheck = check }
@@ -67,6 +123,7 @@ final class Preview {
         }
     }
     func dismiss() {
+        canvas.disableInteraction()
         let window = panel
         guard window.isVisible, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { hide();return }
         NSAnimationContext.runAnimationGroup { context in
@@ -75,11 +132,14 @@ final class Preview {
             window.animator().alphaValue = 0
         } completionHandler: { window.orderOut(nil) }
     }
-    func hide() { panel.orderOut(nil) }
+    func hide() {
+        canvas.releaseInput()
+        panel.orderOut(nil)
+    }
 }
 
 private final class InputPanel: NSPanel {
-    override var canBecomeKey: Bool { true }
+    override var canBecomeKey: Bool { (contentView as? PreviewCanvas)?.interactive == true }
     override var canBecomeMain: Bool { false }
     override func resignKey() {
         (contentView as? PreviewCanvas)?.releaseInput()
@@ -103,6 +163,16 @@ private final class Handle: NSView {
 
 private final class PreviewButton: NSButton {
     private var tracking: NSTrackingArea?
+    var selected = false { didSet { updateFill() } }
+    private var hovered = false { didSet { updateFill() } }
+
+    private func updateFill() {
+        wantsLayer = true
+        layer?.cornerRadius = 15
+        let fill: NSColor = selected ? .systemMint : .white
+        let alpha: CGFloat = selected ? (hovered ? 0.36 : 0.22) : (hovered ? 0.2 : 0)
+        layer?.backgroundColor = fill.withAlphaComponent(alpha).cgColor
+    }
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let tracking { removeTrackingArea(tracking) }
@@ -112,11 +182,9 @@ private final class PreviewButton: NSButton {
     }
     override func mouseEntered(with event:NSEvent) {
         guard isEnabled else { return }
-        wantsLayer = true
-        layer?.cornerRadius = 15
-        layer?.backgroundColor = NSColor.white.withAlphaComponent(0.2).cgColor
+        hovered = true
     }
-    override func mouseExited(with event:NSEvent) { layer?.backgroundColor = nil }
+    override func mouseExited(with event:NSEvent) { hovered = false }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override var acceptsFirstResponder: Bool { false }
@@ -126,11 +194,16 @@ private final class PreviewCanvas: NSView {
     let video = AVSampleBufferDisplayLayer()
     var onClose: (() -> Void)?
     var onReselect: (() -> Void)?
-    var sourceRatio: CGFloat = 1 { didSet { layoutVideo() } }
+    var selection = CGSize(width: 1, height: 1) { didSet { layoutVideo() } }
+    var capture: CapturedWindow? { didSet { layoutVideo() } }
     private let viewport = CALayer()
+    private var windowInPreview = CGRect.zero
     private var crop = CGRect(x: 0, y: 0, width: 1, height: 1)
     private let controls = NSView()
+    private let interactionButton = PreviewButton()
+    private(set) var interactive = false
     private var target: WindowTarget?
+    var sourceSize: CGSize? { target?.frame()?.size }
     private var stretch: Stretch?
     private var restoreSize: CGSize?
     private let grips = CAShapeLayer()
@@ -150,7 +223,7 @@ private final class PreviewCanvas: NSView {
         viewport.masksToBounds = true
         layer?.addSublayer(viewport)
         viewport.addSublayer(video)
-        controls.frame = NSRect(x: 22, y: bounds.height - 42, width: 100, height: 32)
+        controls.frame = NSRect(x: 22, y: bounds.height - 42, width: 132, height: 32)
         controls.autoresizingMask = [.minYMargin, .maxXMargin]
         controls.wantsLayer = true
         controls.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.72).cgColor
@@ -167,6 +240,7 @@ private final class PreviewCanvas: NSView {
             button.contentTintColor = .white
             button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
             button.toolTip = title
+            button.setAccessibilityLabel(title)
             button.target = self
             button.action = action
             controls.addSubview(button)
@@ -176,13 +250,13 @@ private final class PreviewCanvas: NSView {
         handle.toolTip = "Drag to move • Double-click to zoom"
         controls.addSubview(handle)
         notice.isBordered = false
-        notice.title = "Paused · Show source ↗"
+        notice.title = "Waiting · Show source ↗"
         notice.font = .systemFont(ofSize:12,weight:.medium)
         notice.contentTintColor = .white
         notice.wantsLayer = true
         notice.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.90).cgColor
         notice.layer?.cornerRadius = 13
-        notice.toolTip = "The original window is off this desktop. Click to return to it."
+        notice.toolTip = "The source hasn’t sent a new picture. Click to return to it."
         notice.frame = CGRect(x:(bounds.width-160)/2,y:9,width:160,height:28)
         notice.autoresizingMask = [.minXMargin,.maxXMargin,.maxYMargin]
         notice.target = self
@@ -200,6 +274,11 @@ private final class PreviewCanvas: NSView {
         grips.opacity = 0
         layer?.addSublayer(grips)
         configure(PreviewButton(), 67, "viewfinder", "Select another area", #selector(reselect))
+        configure(interactionButton, 99, "cursorarrow", "Turn interaction on", #selector(toggleInteraction))
+        interactionButton.identifier = NSUserInterfaceItemIdentifier("interactionToggle")
+        interactionButton.setButtonType(.toggle)
+        interactionButton.setAccessibilityRole(.checkBox)
+        updateInteractionButton()
     }
     func setCrop(_ rect: CGRect) {
         guard rect.width > 0, rect.height > 0 else { return }
@@ -211,11 +290,7 @@ private final class PreviewCanvas: NSView {
         layoutVideo()
     }
     private func layoutVideo() {
-        let w = min(bounds.width, bounds.height * sourceRatio)
-        let h = w / max(sourceRatio, 0.0001)
-        let width = w / crop.width
-        let height = h / crop.height
-        let y = 1 - crop.maxY
+        let layout = PreviewLayout(bounds: bounds, selection: selection, crop: crop, capture: capture)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         let path = CGMutablePath()
@@ -227,14 +302,17 @@ private final class PreviewCanvas: NSView {
         }
         grips.frame = bounds
         grips.path = path
-        viewport.frame = CGRect(x: (bounds.width - w) / 2, y: (bounds.height - h) / 2, width: w, height: h)
-        video.frame = CGRect(x: -crop.minX * width, y: -y * height, width: width, height: height)
+        viewport.frame = layout.viewport
+        video.frame = layout.video
+        windowInPreview = layout.window
         CATransaction.commit()
     }
     required init?(coder: NSCoder) { nil }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     func setTarget(_ value: WindowTarget?) {
-        target = WindowTarget.setPoint == nil ? nil : value
+        disableInteraction()
+        target = value
+        updateInteractionButton()
     }
     var onReturn: (() -> Void)?
     private var monitor: Task<Void,Never>?
@@ -245,6 +323,55 @@ private final class PreviewCanvas: NSView {
         target?.onDesktop == true || liveCheck?() == true
     }
     private var clicked = false
+    private var press: (target: WindowTarget, point: CGPoint, count: Int)?
+
+    private func updateInteractionButton() {
+        let supported = target != nil && WindowTarget.setPoint != nil
+        let tip = interactive ? "Turn interaction off" : "Turn interaction on to click, scroll and type"
+        let symbol = interactive ? "cursorarrow.click.2" : "cursorarrow"
+        interactionButton.isEnabled = supported
+        interactionButton.state = interactive ? .on : .off
+        interactionButton.selected = interactive
+        interactionButton.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Interaction")
+        interactionButton.contentTintColor = interactive ? .systemMint : .white
+        interactionButton.toolTip = supported ? tip : "Interaction isn’t available for this preview"
+        interactionButton.setAccessibilityLabel("Interaction")
+        interactionButton.setAccessibilityValue(interactive ? 1 : 0)
+        interactionButton.setAccessibilityHelp(interactionButton.toolTip)
+        window?.invalidateCursorRects(for: self)
+    }
+
+    @objc private func toggleInteraction() {
+        if interactive {
+            disableInteraction()
+            return
+        }
+        guard target != nil, WindowTarget.setPoint != nil else { return }
+        guard AXIsProcessTrusted() else {
+            updateInteractionButton()
+            let alert = NSAlert()
+            alert.messageText = "Allow interaction with the original window"
+            alert.informativeText = "Turn on Pinlight in Privacy & Security → Accessibility, then try the pointer again. The live preview works without this permission."
+            alert.addButton(withTitle: "Open Settings")
+            alert.addButton(withTitle: "Keep Watching")
+            if alert.runModal() == .alertFirstButtonReturn,
+               let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                NSWorkspace.shared.open(url)
+            }
+            return
+        }
+        interactive = true
+        updateInteractionButton()
+        checkDesktop()
+    }
+
+    func disableInteraction() {
+        releaseInput()
+        if window?.isKeyWindow == true { window?.resignKey() }
+        interactive = false
+        updateInteractionButton()
+    }
+
     @objc func reveal() {
         releaseInput()
         window?.resignKey()
@@ -272,26 +399,30 @@ private final class PreviewCanvas: NSView {
             }
         }
     }
-    override var acceptsFirstResponder:Bool {true}
+    override var acceptsFirstResponder: Bool { interactive }
+    override var needsPanelToBecomeKey: Bool { interactive }
     func releaseInput() {
+        endPress()
         clicked = false
         layer?.borderColor = NSColor.white.withAlphaComponent(0.22).cgColor
         layer?.borderWidth = 1
     }
     private func focusInput() {
+        guard interactive else { return }
         window?.makeKey()
-        window?.makeFirstResponder(self)
+        guard window?.isKeyWindow == true, window?.makeFirstResponder(self) == true else { return }
         clicked = true
         layer?.borderColor = NSColor.systemTeal.cgColor
         layer?.borderWidth = 1.5
     }
     private func forward(_ e:NSEvent) {
+        guard interactive, clicked, window?.isKeyWindow == true else { return }
         if e.keyCode == 53 {
             releaseInput()
             window?.resignKey()
             return
         }
-        guard clicked, window?.isKeyWindow == true, sourceAvailable, target?.key(e) == true else {
+        guard sourceAvailable, target?.key(e) == true else {
             if e.type == .keyDown {NSSound.beep()}
             return
         }
@@ -299,14 +430,15 @@ private final class PreviewCanvas: NSView {
     override func keyDown(with event:NSEvent) {forward(event)}
     override func keyUp(with event:NSEvent) {forward(event)}
     override func performKeyEquivalent(with event:NSEvent) -> Bool {
-        guard clicked, window?.isKeyWindow == true,
+        guard interactive, clicked, window?.isKeyWindow == true,
               event.modifierFlags.contains(.command),
               ["a","c","x","v","z"].contains(event.charactersIgnoringModifiers?.lowercased() ?? "") else {return false}
         forward(event)
         return true
     }
     override func resetCursorRects() {
-        addCursorRect(bounds,cursor:.arrow)
+        addCursorRect(bounds, cursor: interactive ? .arrow : .openHand)
+        addCursorRect(controls.frame, cursor: .arrow)
         for x in [CGFloat(0),bounds.width-7] {
             addCursorRect(CGRect(x:x,y:0,width:7,height:bounds.height),cursor:.resizeLeftRight)
         }
@@ -321,25 +453,38 @@ private final class PreviewCanvas: NSView {
         }
     }
     private func destination(_ e:NSEvent) -> (WindowTarget,CGPoint)? {
-        let p = convert(e.locationInWindow,from:nil)
-        guard viewport.frame.contains(p), let target,
-              let frame = target.frame(), AXIsProcessTrusted(),
-              let point = WindowTarget.mapped(p,video:video.frame.offsetBy(dx:viewport.frame.minX,dy:viewport.frame.minY),window:frame) else {return nil}
+        guard interactive, stretch == nil, let window, window.isVisible else { return nil }
+        let local = e.window == nil ? window.convertPoint(fromScreen: e.locationInWindow) : e.locationInWindow
+        let p = convert(local, from: nil)
+        guard viewport.frame.contains(p), !controls.frame.contains(p),
+              notice.isHidden || !notice.frame.contains(p),
+              Stretch(bounds, p) == nil, let target, AXIsProcessTrusted(),
+              let frame = target.frame(), sourceAvailable else { return nil }
+        // Ignore input during a resize until the matching picture has arrived.
+        if let size = capture?.size,
+           abs(frame.width - size.width) > 2 || abs(frame.height - size.height) > 2 { return nil }
+        guard let point = WindowTarget.mapped(p, video: windowInPreview, window: frame) else { return nil }
         return (target,point)
     }
+    override func mouseMoved(with event: NSEvent) {
+        guard press == nil, !event.modifierFlags.contains(.option),
+              let (target, point) = destination(event) else { return }
+        target.pointer(.mouseMoved, at: point, count: 0)
+    }
     override func scrollWheel(with event:NSEvent) {
-        guard let (target,point) = destination(event), sourceAvailable, let wheel = event.cgEvent?.copy() else {return}
+        guard let (target,point) = destination(event), let wheel = event.cgEvent?.copy() else {return}
         target.send(wheel,at:point)
     }
     override func mouseDown(with event:NSEvent) {
         guard let w = window else { return }
         stretch = Stretch(w.frame,w.convertPoint(toScreen:event.locationInWindow))
         if stretch != nil { restoreSize = nil; return }
-        if !event.modifierFlags.contains(.option) {
-            guard let (target,point) = destination(event) else { NSSound.beep();return }
-            if !sourceAvailable { checkDesktop(); return }
+        if interactive && !event.modifierFlags.contains(.option) {
+            guard let (target,point) = destination(event) else { checkDesktop(); return }
             focusInput()
-            target.click(at:point,count:event.clickCount)
+            endPress()
+            target.pointer(.leftMouseDown, at: point, count: event.clickCount)
+            press = (target, point, event.clickCount)
             if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
                 let ring = CAShapeLayer()
                 ring.path = CGPath(ellipseIn:CGRect(x:-12,y:-12,width:24,height:24),transform:nil)
@@ -379,18 +524,30 @@ private final class PreviewCanvas: NSView {
         } else { w.performDrag(with:event) }
     }
     override func mouseDragged(with event:NSEvent) {
+        if let press {
+            guard let (target, point) = destination(event) else { return }
+            target.pointer(.leftMouseDragged, at: point, count: press.count)
+            self.press?.point = point
+            return
+        }
         guard let stretch, let w = window, let screen = w.screen else {return}
         let frame = stretch.resized(w.convertPoint(toScreen:event.locationInWindow),minWidth:w.contentMinSize.width,screen:screen.visibleFrame)
         w.setFrame(frame,display:true)
     }
     override func mouseUp(with event:NSEvent) {
+        if press != nil { endPress(at: destination(event)?.1) }
         stretch = nil
         fade(bounds.contains(convert(event.locationInWindow,from:nil)))
+    }
+    private func endPress(at point: CGPoint? = nil) {
+        guard let press else { return }
+        self.press = nil
+        press.target.pointer(.leftMouseUp, at: point ?? press.point, count: press.count)
     }
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let hover { removeTrackingArea(hover) }
-        let area = NSTrackingArea(rect: .zero, options: [.inVisibleRect, .activeAlways, .mouseEnteredAndExited],
+        let area = NSTrackingArea(rect: .zero, options: [.inVisibleRect, .activeAlways, .mouseEnteredAndExited, .mouseMoved],
                                   owner: self, userInfo: nil)
         addTrackingArea(area)
         hover = area
@@ -408,6 +565,6 @@ private final class PreviewCanvas: NSView {
     }
     override func mouseEntered(with event: NSEvent) { fade(true) }
     override func mouseExited(with event: NSEvent) { fade(false) }
-    @objc private func closePreview() { onClose?() }
-    @objc private func reselect() { onReselect?() }
+    @objc private func closePreview() { disableInteraction(); onClose?() }
+    @objc private func reselect() { releaseInput(); onReselect?() }
 }

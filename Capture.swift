@@ -28,9 +28,10 @@ struct Region {
                       let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary),
                       frame.intersects(global) else { continue }
                 if frame.contains(global),
-                   let window = content.windows.first(where: { $0.windowID == item[kCGWindowNumber as String] as? UInt32 }),
-                   window.frame.contains(global) {
-                    return (SCContentFilter(desktopIndependentWindow: window), Self.crop(global, in: window.frame), nil,
+                   let window = content.windows.first(where: { $0.windowID == item[kCGWindowNumber as String] as? UInt32 }) {
+                    // Use the same WindowServer bounds as mouse input. SCWindow's
+                    // frame can include a small alignment inset at either edge.
+                    return (SCContentFilter(desktopIndependentWindow: window), Self.crop(global, in: frame), nil,
                             window.owningApplication?.applicationName ?? "Window", window.owningApplication.map { WindowTarget(id: window.windowID, pid: $0.processID) })
                 }
                 break
@@ -42,6 +43,31 @@ struct Region {
     }
 }
 
+extension CapturedWindow {
+    static func read(_ sample: CMSampleBuffer) -> CapturedWindow? {
+        guard let image = sample.imageBuffer,
+              let info = (CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false)
+                as? [[SCStreamFrameInfo: Any]])?.first,
+              let raw = info[.contentRect] as? NSDictionary,
+              let rect = CGRect(dictionaryRepresentation: raw as CFDictionary),
+              !rect.isEmpty, let scale = info[.scaleFactor] as? CGFloat, scale > 0 else { return nil }
+        // contentRect is in display points. The buffer dimensions are in pixels.
+        let normalized = rect.applying(CGAffineTransform(
+            scaleX: scale / CGFloat(CVPixelBufferGetWidth(image)),
+            y: scale / CGFloat(CVPixelBufferGetHeight(image))
+        )).intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+        guard !normalized.isEmpty else { return nil }
+        let size: CGSize
+        if let bounds = info[.screenRect] as? NSDictionary,
+           let screen = CGRect(dictionaryRepresentation: bounds as CFDictionary), !screen.isEmpty {
+            size = screen.size
+        } else if let factor = info[.contentScale] as? CGFloat, factor > 0 {
+            size = CGSize(width: rect.width / factor, height: rect.height / factor)
+        } else { return nil }
+        return CapturedWindow(content: normalized, size: size)
+    }
+}
+
 enum CaptureError: LocalizedError {
     case display
     var errorDescription: String? { "That display is no longer available. Select an area again." }
@@ -50,9 +76,10 @@ enum CaptureError: LocalizedError {
 // Frame state is isolated on queue. Stream and activity lifecycle use the main actor.
 final class Feed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     private let renderer: AVSampleBufferVideoRenderer
+    @MainActor private weak var preview: Preview?
+    private var lastCapture: CapturedWindow?
     private let failure: (Error) -> Void
     private let queue = DispatchQueue(label: "Pinlight.frames", qos: .userInteractive)
-    private var paused = false
     private var latest: CMSampleBuffer?
     private var stream: SCStream?
     private var filter: SCContentFilter?
@@ -73,8 +100,13 @@ final class Feed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
         let started = ProcessInfo.processInfo.systemUptime
         guard let sample = try? await SCScreenshotManager.captureSampleBuffer(contentFilter:filter,configuration:configuration),
               sample.isValid, sample.imageBuffer != nil, self.stream === stream, !Task.isCancelled else {return}
+        // A Space transition may yield a blank or suspended sample. Keep the
+        // last valid image on screen while waiting for the window to resume.
+        if let info = (CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false)
+            as? [[SCStreamFrameInfo: Any]])?.first,
+           let status = info[.status] as? Int, status != SCFrameStatus.complete.rawValue { return }
         queue.sync {
-            guard !self.stopped, !self.paused, self.lastFrame < started else {return}
+            guard !self.stopped, self.lastFrame < started else {return}
             self.display(sample)
         }
     }
@@ -99,18 +131,10 @@ final class Feed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
             if !Task.isCancelled { await self.recoverFrame() }
         }
     }
-    init(_ video: AVSampleBufferDisplayLayer, failure: @escaping (Error) -> Void) {
-        renderer = video.sampleBufferRenderer
+    @MainActor init(_ preview: Preview, failure: @escaping (Error) -> Void) {
+        renderer = preview.video.sampleBufferRenderer
+        self.preview = preview
         self.failure = failure
-    }
-    func pause(_ value: Bool) {
-        queue.async {
-            self.paused = value
-            if !value, let frame = self.latest {
-                self.latest = nil
-                self.display(frame)
-            }
-        }
     }
     @MainActor func start(_ filter: SCContentFilter, area: CGRect?) async throws {
         let config = SCStreamConfiguration()
@@ -122,7 +146,10 @@ final class Feed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
         config.ignoreGlobalClipSingleWindow = true
         config.scalesToFit = true
         if let area { config.sourceRect = area }
-        let size = area?.size ?? filter.contentRect.size
+        // A window that's still opening can report an empty filter rect.
+        // Use the same bounds as the pointer instead of starting a 2x2 stream.
+        let size = area?.size ?? preview?.sourceSize ?? filter.contentRect.size
+        guard size.width > 0, size.height > 0 else { throw CaptureError.display }
         let scale = min(CGFloat(filter.pointPixelScale), 4096/max(1,size.width,size.height))
         config.width = max(2, Int((size.width*scale/2).rounded())*2)
         config.height = max(2, Int((size.height*scale/2).rounded())*2)
@@ -162,7 +189,6 @@ final class Feed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
               info[.status] as? Int == SCFrameStatus.complete.rawValue else { return }
         lastFrame = ProcessInfo.processInfo.systemUptime
         clockLock.withLock { lastUpdate = lastFrame }
-        if paused { latest = sample; return }
         display(sample)
     }
     private func display(_ sample: CMSampleBuffer) {
@@ -174,7 +200,7 @@ final class Feed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
                 queue.asyncAfter(deadline:.now()+0.08) { [weak self] in
                     guard let self else {return}
                     self.retryPending = false
-                    guard !self.stopped, !self.paused, let pending = self.latest else {return}
+                    guard !self.stopped, let pending = self.latest else {return}
                     if !self.renderer.isReadyForMoreMediaData { self.renderer.flush() }
                     self.display(pending)
                 }
@@ -182,7 +208,10 @@ final class Feed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
             return
         }
         latest = nil
-
+        if let capture = CapturedWindow.read(sample), capture != lastCapture {
+            lastCapture = capture
+            DispatchQueue.main.async { [weak self] in self?.preview?.setCapture(capture) }
+        }
         if let entry = (CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary:true) as? [NSMutableDictionary])?.first {
             entry[kCMSampleAttachmentKey_DisplayImmediately] = true
         }

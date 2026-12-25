@@ -23,7 +23,7 @@ print("fixture",w.title ?? "missing")
 let panel = Preview(screen:NSScreen.main!,selection:CGRect(x:20,y:20,width:320,height:200),onClose:{},onReselect:{})
 panel.setCrop(CGRect(x:0.4,y:0.45,width:0.2,height:0.2))
 panel.show()
-let feed = Feed(panel.video) {print($0)}
+let feed = Feed(panel) {print($0)}
 try await feed.start(SCContentFilter(desktopIndependentWindow:w),area:nil)
 try await Task.sleep(for:.milliseconds(450))
 tab.returnToPreviousWindow()

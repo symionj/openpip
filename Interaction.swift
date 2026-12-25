@@ -21,7 +21,22 @@ struct WindowTarget {
     }()
 
     func send(_ event: CGEvent, at point: CGPoint) {
-        guard let f = frame(), f.contains(point), let setPoint = Self.setPoint, let base = NSEvent.mouseEvent(with:.leftMouseDown,location:CGPoint(x:point.x,y:CGDisplayBounds(CGMainDisplayID()).height-point.y),modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:Int(id),context:nil,eventNumber:1,clickCount:1,pressure:1)?.cgEvent else {return}
+        let kind: NSEvent.EventType
+        switch event.type {
+        case .leftMouseDown, .scrollWheel: kind = .leftMouseDown
+        case .leftMouseUp: kind = .leftMouseUp
+        case .leftMouseDragged: kind = .leftMouseDragged
+        case .mouseMoved: kind = .mouseMoved
+        default: return
+        }
+        let position = CGPoint(x: point.x, y: CGDisplayBounds(CGMainDisplayID()).height - point.y)
+        guard let f = frame(), f.contains(point), let setPoint = Self.setPoint,
+              let base = NSEvent.mouseEvent(
+                with: kind, location: position, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: Int(id),
+                context: nil, eventNumber: 1, clickCount: kind == .mouseMoved ? 0 : 1,
+                pressure: kind == .leftMouseDown || kind == .leftMouseDragged ? 1 : 0
+              )?.cgEvent else { return }
         let raw = event
         let event = base
         event.type = raw.type
@@ -44,13 +59,17 @@ struct WindowTarget {
                        y:window.minY + (video.maxY-point.y)/video.height*window.height)
     }
 
+    func pointer(_ type: CGEventType, at point: CGPoint, count: Int) {
+        guard let event = CGEvent(mouseEventSource: nil, mouseType: type,
+                                  mouseCursorPosition: point, mouseButton: .left) else { return }
+        event.flags = []
+        event.setIntegerValueField(.mouseEventClickState, value: Int64(count))
+        send(event, at: point)
+    }
+
     func click(at point: CGPoint, count: Int) {
-        for type in [CGEventType.leftMouseDown,.leftMouseUp] {
-            guard let event = CGEvent(mouseEventSource:nil,mouseType:type,mouseCursorPosition:point,mouseButton:.left) else {return}
-            event.flags = []
-            event.setIntegerValueField(.mouseEventClickState,value:Int64(count))
-            send(event,at:point)
-        }
+        pointer(.leftMouseDown, at: point, count: count)
+        pointer(.leftMouseUp, at: point, count: count)
     }
 }
 
