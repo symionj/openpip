@@ -8,6 +8,57 @@ struct CapturedWindow: Equatable {
     let size: CGSize
 }
 
+// A .complete stream sample can repeat exactly the same pixels, including a
+// blank browser video. Check only the selected picture, at the monitor's slow
+// cadence and only off the current desktop. A still page is also legitimate.
+struct PictureActivity {
+    private var previous: UInt64?
+    private var changedAt: TimeInterval = 0
+
+    mutating func unchanged(_ value: UInt64?, at now: TimeInterval) -> Bool {
+        guard let value else { previous = nil; return false }
+        if previous != value { previous = value; changedAt = now }
+        return now - changedAt >= 3
+    }
+
+    static func sample(_ buffer: CVPixelBuffer, video: CGRect, viewport: CGSize) -> UInt64? {
+        // AVFoundation often presents a two-plane 420v buffer even for a BGRA source.
+        let format = CVPixelBufferGetPixelFormatType(buffer)
+        let planar = format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ||
+                     format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+        guard (planar && CVPixelBufferGetPlaneCount(buffer) == 2) || format == kCVPixelFormatType_32BGRA,
+              !video.isEmpty, viewport.width > 0, viewport.height > 0,
+              CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else { return nil }
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        guard let base = planar ? CVPixelBufferGetBaseAddressOfPlane(buffer, 0) : CVPixelBufferGetBaseAddress(buffer)
+        else { return nil }
+        let chroma = planar ? CVPixelBufferGetBaseAddressOfPlane(buffer, 1) : nil
+        let chromaStride = planar ? CVPixelBufferGetBytesPerRowOfPlane(buffer, 1) : 0
+        let w = CVPixelBufferGetWidth(buffer), h = CVPixelBufferGetHeight(buffer)
+        let stride = planar ? CVPixelBufferGetBytesPerRowOfPlane(buffer, 0) : CVPixelBufferGetBytesPerRow(buffer)
+        var value: UInt64 = 1
+        for row in 0..<36 {
+            let v = viewport.height * (CGFloat(row) + 0.5) / 36
+            let y = max(0, min(h - 1, Int(CGFloat(h) * (video.maxY - v) / video.height)))
+            let pixels = base.advanced(by: y * stride)
+            for column in 0..<64 {
+                let u = viewport.width * (CGFloat(column) + 0.5) / 64
+                let x = max(0, min(w - 1, Int(CGFloat(w) * (u - video.minX) / video.width)))
+                let pixel: UInt64
+                if planar {
+                    let luma = pixels.load(fromByteOffset: x, as: UInt8.self)
+                    let uv = chroma?.loadUnaligned(fromByteOffset: (y/2) * chromaStride + (x/2)*2, as: UInt16.self) ?? 0
+                    pixel = UInt64(luma) | (UInt64(uv) << 8)
+                } else {
+                    pixel = UInt64(pixels.loadUnaligned(fromByteOffset: x*4, as: UInt32.self))
+                }
+                value = (value &* 16777619) ^ pixel
+            }
+        }
+        return value
+    }
+}
+
 // Compute both the video layer and input coordinates from the same crop.
 // In the AppKit view, the origin is at the bottom left.
 struct PreviewLayout {
@@ -106,6 +157,10 @@ final class Preview {
     func setTarget(_ target: WindowTarget?) { canvas.setTarget(target) }
     func reveal() { canvas.reveal() }
     func watch(_ check:@escaping () -> Bool) { canvas.liveCheck = check }
+    var onSetup: (() -> Void)? {
+        get { canvas.onSetup }
+        set { canvas.onSetup = newValue }
+    }
     var onReturn: (() -> Void)? {
         get {canvas.onReturn}
         set {canvas.onReturn = newValue}
@@ -260,7 +315,7 @@ private final class PreviewCanvas: NSView {
         notice.frame = CGRect(x:(bounds.width-160)/2,y:9,width:160,height:28)
         notice.autoresizingMask = [.minXMargin,.maxXMargin,.maxYMargin]
         notice.target = self
-        notice.action = #selector(reveal)
+        notice.action = #selector(sourceOptions)
         notice.isHidden = true
         addSubview(notice)
         grips.fillColor = nil
@@ -315,6 +370,10 @@ private final class PreviewCanvas: NSView {
         updateInteractionButton()
     }
     var onReturn: (() -> Void)?
+    var onSetup: (() -> Void)?
+    private var pictureActivity = PictureActivity()
+    private var still = false
+    private var hovering = false
     private var monitor: Task<Void,Never>?
     private let notice = PreviewButton()
     var liveCheck: (() -> Bool)?
@@ -377,16 +436,41 @@ private final class PreviewCanvas: NSView {
         window?.resignKey()
         target?.reveal()
     }
+    @objc private func sourceOptions() {
+        guard let onSetup else { reveal(); return }
+        releaseInput()
+        window?.resignKey()
+        onSetup()
+    }
+    private func updateNotice() {
+        let visible = away || (still && hovering && !interactive)
+        notice.isHidden = !visible
+        guard visible else { return }
+        let status = away ? "Waiting" : "No change"
+        notice.title = status + (onSetup == nil ? " · Show source ↗" : " · Keep live…")
+        notice.toolTip = onSetup == nil ? "Return to the original window." :
+            "See how to keep this app drawing across desktops, or return to its window."
+    }
     private func checkDesktop() {
-        guard target != nil else {return}
-        let unavailable = !sourceAvailable
+        guard let target else { return }
+        let here = target.onDesktop
+        let unavailable = !here && liveCheck?() != true
+        if !here && !unavailable && !interactive {
+            let signature = video.sampleBufferRenderer.displayedPixelBuffer().flatMap {
+                PictureActivity.sample($0, video: video.frame, viewport: viewport.bounds.size)
+            }
+            still = pictureActivity.unchanged(signature, at: ProcessInfo.processInfo.systemUptime)
+        } else {
+            pictureActivity = PictureActivity()
+            still = false
+        }
+        defer { updateNotice() }
         guard away != unavailable else {return}
         away = unavailable
-        notice.isHidden = !away
         if away {
             releaseInput()
             window?.resignKey()
-        } else if target?.onDesktop == true {onReturn?()}
+        } else if here {onReturn?()}
     }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -553,6 +637,8 @@ private final class PreviewCanvas: NSView {
         hover = area
     }
     private func fade(_ visible: Bool) {
+        hovering = visible
+        updateNotice()
         NSAnimationContext.runAnimationGroup { context in
             context.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.16
             context.timingFunction = CAMediaTimingFunction(name:.easeOut)

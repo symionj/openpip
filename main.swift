@@ -11,6 +11,9 @@ final class Pinlight: NSObject, NSApplicationDelegate {
     private var label = ""
     private var generation = 0
     private var detaching = false
+    private var source: WindowTarget?
+    private var launching = false
+    private var prepared = [String: NSRunningApplication]()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         icon = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -78,6 +81,22 @@ final class Pinlight: NSObject, NSApplicationDelegate {
         add("Select Area…", #selector(selectArea))
         add("Pin Browser Tab in New Window…", #selector(pinTab))
         menu.items.last?.toolTip = "Option-click Pinlight with a Chrome or Safari tab open. Moves the tab to its own window."
+        let apps = NSMenu()
+        for item in LiveApp.choices() {
+            let active = prepared[item.id]?.isTerminated == false
+            let title = active ? "\(item.name) · Started" : "\(item.name)…"
+            let entry = apps.addItem(withTitle: title, action: #selector(prepareApp(_:)), keyEquivalent: "")
+            entry.target = self
+            entry.representedObject = item.url
+            entry.image = NSWorkspace.shared.icon(forFile: item.url.path)
+            entry.image?.size = NSSize(width: 16, height: 16)
+            entry.toolTip = item.url.path
+            entry.state = active ? .on : .off
+        }
+        if !apps.items.isEmpty {
+            add("Keep Apps Live Across Desktops")
+            menu.items.last?.submenu = apps
+        }
         if feed != nil {
             add("Show Source Window", #selector(showSource))
             add("Refresh Preview", #selector(refreshPreview))
@@ -101,6 +120,53 @@ final class Pinlight: NSObject, NSApplicationDelegate {
         }
     }
 
+    @objc private func prepareApp(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL, let item = LiveApp(url) else { return }
+        prepare(item)
+    }
+
+    private func prepare(_ item: LiveApp, from target: WindowTarget? = nil) {
+        guard !launching else { return }
+        let running = item.running
+        if let target, running.first?.processIdentifier != target.pid || target.frame() == nil { return }
+        if let active = prepared[item.id], !active.isTerminated {
+            alert("\(item.name) started with background drawing", "Keep the window open and unminimized. For a browser tab, keep the tab selected in its own window. Protected video and some apps can still pause.")
+            return
+        }
+        guard running.count <= 1 else {
+            alert(item.name, LiveApp.Problem.multiple.localizedDescription)
+            return
+        }
+        let current = running.first
+        let action = current == nil ? "Open" : "Restart"
+        let prompt = NSAlert()
+        prompt.messageText = "\(action) \(item.name) for live previews?"
+        var message = "This lets the app keep drawing on another desktop until you quit it. It can use more battery."
+        if current != nil {
+            message += "\n\nSave your work first. All \(item.name) windows will close."
+            if item.browser { message += " Pinlight will request tab restore. Private tabs and unsaved forms can be lost." }
+        }
+        message += "\n\nOnce the app opens, select the area to pin."
+        prompt.informativeText = message
+        prompt.addButton(withTitle: "Cancel")
+        prompt.addButton(withTitle: "\(action) \(item.name)")
+        if target != nil { prompt.addButton(withTitle: "Show Source") }
+        NSApp.activate(ignoringOtherApps: true)
+        let choice = prompt.runModal()
+        if choice == .alertThirdButtonReturn { target?.reveal(); return }
+        guard choice == .alertSecondButtonReturn else { return }
+        launching = true
+        Task {
+            defer { launching = false }
+            do {
+                prepared[item.id] = try await item.start(restarting: current)
+                if let current, source?.pid == current.processIdentifier { stop() }
+            } catch {
+                alert("Couldn’t start \(item.name)", error.localizedDescription)
+            }
+        }
+    }
+
     @objc private func quit() { NSApp.terminate(nil) }
     @objc private func login() {
         do {
@@ -116,7 +182,9 @@ final class Pinlight: NSObject, NSApplicationDelegate {
         alert("Pinlight", """
         Click the menu bar icon and drag a box. Pinlight leaves your window in place. Press Esc to cancel.
 
-        To keep a page live, Option-click Pinlight with a Chrome or Safari tab open. Draw inside the new window. Leave that window open and use your other tabs in the original window.
+        For Chrome and supported desktop apps, right-click Pinlight → Keep Apps Live Across Desktops. Choose the app and confirm the launch before pinning. Repeat after quitting that app.
+
+        To switch tabs too, Option-click Pinlight with a Chrome or Safari tab open. Draw inside the new window. Leave that tab selected there and use your other tabs in the original window.
 
         Your preview starts live and view-only. Hover over it and click the pointer at the top to turn on clicks, scrolling and typing. Click it again to keep watching without sending input.
 
@@ -202,6 +270,14 @@ final class Pinlight: NSObject, NSApplicationDelegate {
                 onReselect:{ [weak self] in self?.selectArea() })
             panel.setCrop(crop)
             panel.setTarget(target)
+            source = target
+            if let target, let url = NSRunningApplication(processIdentifier:target.pid)?.bundleURL,
+               let item = LiveApp(url), prepared[item.id]?.processIdentifier != target.pid {
+                panel.onSetup = { [weak self] in
+                    guard let self, self.generation == token else { return }
+                    self.prepare(item, from: target)
+                }
+            }
             let session = Feed(panel) { [weak self] error in
                 guard let self, self.generation == token else { return }
                 self.stop()
@@ -235,6 +311,7 @@ final class Pinlight: NSObject, NSApplicationDelegate {
         preview = nil
         feed?.stop()
         feed = nil
+        source = nil
         label = ""
         refresh()
     }

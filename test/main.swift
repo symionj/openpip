@@ -55,11 +55,51 @@ func checkLayout() {
     print("PASS 8 resize handles and 108 crop positions")
 }
 
+func checkActivity() {
+    var tracker = PictureActivity()
+    check(!tracker.unchanged(1, at: 5), "Initial picture")
+    check(!tracker.unchanged(1, at: 7.9), "Ignore short pauses")
+    check(tracker.unchanged(1, at: 8), "Repeated frames are still")
+    check(!tracker.unchanged(2, at: 8.1), "Updated picture clears notice")
+    check(!tracker.unchanged(nil, at: 20), "No guess for an unsupported buffer")
+    for format in [kCVPixelFormatType_32BGRA, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                   kCVPixelFormatType_420YpCbCr8BiPlanarFullRange] {
+        var storage: CVPixelBuffer?
+        check(CVPixelBufferCreate(nil, 128, 72, format, nil, &storage) == kCVReturnSuccess, "Allocate test image")
+        let image = storage!
+        let planar = CVPixelBufferIsPlanar(image)
+        func fill(left: Bool, value: UInt8) {
+            CVPixelBufferLockBaseAddress(image, [])
+            defer { CVPixelBufferUnlockBaseAddress(image, []) }
+            let bytes = planar ? 64 : 256
+            let base = planar ? CVPixelBufferGetBaseAddressOfPlane(image, 0)! : CVPixelBufferGetBaseAddress(image)!
+            let stride = planar ? CVPixelBufferGetBytesPerRowOfPlane(image, 0) : CVPixelBufferGetBytesPerRow(image)
+            for y in 0..<72 { memset(base.advanced(by: y*stride + (left ? 0 : bytes)), Int32(value), bytes) }
+            if planar {
+                memset(CVPixelBufferGetBaseAddressOfPlane(image, 1)!, 128, CVPixelBufferGetBytesPerRowOfPlane(image, 1) * 36)
+            }
+        }
+        func sample() -> UInt64? {
+            PictureActivity.sample(image, video: CGRect(x: -64, y: 0, width: 128, height: 72),
+                                   viewport: CGSize(width: 64, height: 72))
+        }
+        fill(left: true, value: 12)
+        fill(left: false, value: 37)
+        let start = sample()
+        fill(left: true, value: 209)
+        check(start != nil && start == sample(), "Ignore movement outside selection")
+        fill(left: false, value: 123)
+        check(start != sample(), "Detect movement inside selection")
+    }
+    print("PASS frozen frame detection and crop isolation in three pixel formats")
+}
+
 MainActor.assumeIsolated {
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
     Task { @MainActor in
         checkLayout()
+        checkActivity()
         guard let s = NSScreen.main else { exit(1) }
         let picker = Picker()
         var canceled = false

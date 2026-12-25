@@ -1,0 +1,168 @@
+import AppKit
+import ScreenCaptureKit
+import AVFoundation
+
+enum Failure: Error { case chrome, unexpectedProcess, missingSource, transition, preview, frozen }
+
+func wait(_ seconds: Double) async { try? await Task.sleep(for: .seconds(seconds)) }
+
+@MainActor
+func test() async -> Int32 {
+    let folder = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+    let title = "Pinlight-" + UUID().uuidString
+    let page = folder.appendingPathComponent("timer.html")
+    let profile = folder.appendingPathComponent("profile")
+    let driver = NSWindow(contentRect: CGRect(x: 90, y: 100, width: 500, height: 250),
+                          styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+    driver.title = "Pinlight · Verifying another desktop"
+    driver.collectionBehavior = .fullScreenPrimary
+    driver.backgroundColor = .darkGray
+    driver.isReleasedWhenClosed = false
+    var owned: NSRunningApplication?
+    var preview: Preview?
+    var feed: Feed?
+    var result: Int32 = 1
+    do {
+        guard let live = LiveApp(URL(fileURLWithPath: "/Applications/Google Chrome.app")) else {
+            throw Failure.chrome
+        }
+        let existing = Set(live.running.map(\.processIdentifier))
+        let html = """
+        <!doctype html><title>\(title)</title>
+        <style>body { color:white; font: bold 64px system-ui; text-align:center; padding-top:12vh }</style>
+        <body><script>
+        function draw(t) {
+          document.body.style.backgroundColor = 'hsl(' + (t/7 % 360) + ' 62% 36%)';
+          document.body.textContent = Math.floor(t);
+          requestAnimationFrame(draw);
+        }
+        requestAnimationFrame(draw);
+        </script></body>
+        """
+        try html.write(to: page, atomically: true, encoding: .utf8)
+        let passive = CommandLine.arguments.contains("--passive")
+        let config = live.configuration(restore: false)
+        config.activates = !passive
+        config.createsNewApplicationInstance = true
+        config.arguments += ["--user-data-dir=" + profile.path, "--no-first-run", "--no-default-browser-check",
+                             "--disable-background-networking", "--window-size=820,540", "--app=" + page.absoluteString]
+        let browser = try await NSWorkspace.shared.openApplication(at: live.url, configuration: config)
+        let pid = browser.processIdentifier
+        guard pid > 0, !existing.contains(pid) else { throw Failure.unexpectedProcess }
+        var source: SCWindow?
+        for _ in 0..<70 {
+            let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
+            source = content.windows.first { $0.owningApplication?.processID == pid && $0.title == title && $0.frame.height > 200 }
+            if source != nil { break }
+            await wait(0.15)
+        }
+        guard let source, let screen = NSScreen.main else { throw Failure.missingSource }
+        owned = browser
+        let target = WindowTarget(id: source.windowID, pid: pid)
+        if !passive {
+            browser.activate(options: [])
+            await wait(1.0)
+        }
+        let before = target.frame()
+        let displays = NSScreen.screens.map(\.frame)
+        let panel = Preview(screen: screen, selection: source.frame, onClose: {}, onReselect: {})
+        preview = panel
+        panel.setTarget(target)
+        let session = Feed(panel) { print("Capture stopped", $0) }
+        feed = session
+        panel.watch { [weak session] in session?.receivingFrames == true }
+        try await session.start(SCContentFilter(desktopIndependentWindow: source), area: nil)
+        panel.show()
+        await wait(0.8)
+        print("Start · source on current desktop", target.onDesktop, "size", source.frame.size)
+        guard let window = NSApp.windows.first(where: { $0.title == "Live Preview" }),
+              let rendered = try await SCShareableContent.currentProcess.windows.first(where: {
+                  Int($0.windowID) == window.windowNumber
+              }) else { throw Failure.preview }
+        let filter = SCContentFilter(desktopIndependentWindow: rendered)
+        let snapshot = SCStreamConfiguration()
+        snapshot.width = 160
+        snapshot.height = 100
+        snapshot.ignoreShadowsSingleWindow = true
+        snapshot.showsCursor = false
+        let switched = !passive && target.onDesktop
+        if !switched {
+            print("Watching a source on another desktop without moving focus")
+            for _ in 0..<100 {
+                if !target.onDesktop && window.isOnActiveSpace && window.occlusionState.contains(.visible) { break }
+                await wait(0.1)
+            }
+        } else {
+            guard target.onDesktop else { throw Failure.transition }
+            driver.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            await wait(0.8)
+            driver.toggleFullScreen(nil)
+            await wait(1.5)
+        }
+        session.refresh()
+        var pictures = Set<UInt64>()
+        var colors = Set<Int>()
+        var lastChange = 0
+        for i in 0..<32 {
+            await wait(0.18)
+            guard !target.onDesktop, window.isOnActiveSpace, window.occlusionState.contains(.visible),
+                  !switched || driver.styleMask.contains(.fullScreen) else {
+                print("Transition interrupted", i, target.onDesktop, window.isOnActiveSpace, window.occlusionState, driver.styleMask.contains(.fullScreen))
+                throw Failure.transition
+            }
+            guard let buffer = panel.video.sampleBufferRenderer.displayedPixelBuffer(),
+                  let viewport = panel.video.superlayer?.bounds.size else {
+                print("No preview buffer at", i)
+                throw Failure.preview
+            }
+            guard let signature = PictureActivity.sample(buffer, video: panel.video.frame, viewport: viewport) else {
+                print("Sample failed", i, CVPixelBufferGetPixelFormatType(buffer), panel.video.frame, viewport)
+                throw Failure.preview
+            }
+            if pictures.insert(signature).inserted { lastChange = i }
+            guard i - lastChange < 5 else { throw Failure.frozen }
+            if i % 5 == 0 {
+                let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: snapshot)
+                let bitmap = NSBitmapImageRep(cgImage: image)
+                guard let pixel = bitmap.colorAt(x: 35, y: 64)?.usingColorSpace(.sRGB) else {
+                    print("Preview color missing", i, image.width, image.height)
+                    throw Failure.preview
+                }
+                colors.insert(Int(pixel.redComponent*255)*65536 + Int(pixel.greenComponent*255)*256 + Int(pixel.blueComponent*255))
+            }
+        }
+        print("Hidden source ·", pictures.count, "distinct buffers out of 32 ·", colors.count, "distinct preview samples out of 7")
+        guard pictures.count >= 28, colors.count >= 5 else { throw Failure.frozen }
+        if switched {
+            driver.toggleFullScreen(nil)
+            await wait(1.3)
+        }
+        guard !switched || target.onDesktop, target.frame() == before, displays == NSScreen.screens.map(\.frame) else {
+            print("Return interrupted", target.onDesktop, before as Any, target.frame() as Any)
+            throw Failure.transition
+        }
+        print("PASS live preview, same source window and display layout")
+        result = 0
+    } catch { print("FAIL", error) }
+    feed?.stop()
+    preview?.hide()
+    if driver.styleMask.contains(.fullScreen) { driver.toggleFullScreen(nil); await wait(1.3) }
+    driver.orderOut(nil)
+    if let owned {
+        owned.terminate()
+        for _ in 0..<50 {
+            if owned.isTerminated { break }
+            await wait(0.1)
+        }
+        if owned.isTerminated && folder.lastPathComponent.hasPrefix("pinlight-spaces.") {
+            try? FileManager.default.removeItem(at: profile)
+        }
+    }
+    return result
+}
+
+let app = NSApplication.shared
+app.setActivationPolicy(.regular)
+Task { @MainActor in exit(await test()) }
+app.run()
