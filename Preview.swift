@@ -48,30 +48,21 @@ final class Preview {
 
     func setCrop(_ rect: CGRect) { canvas.setCrop(rect) }
     func setTarget(_ target: WindowTarget?) { canvas.setTarget(target) }
-    func reveal() { canvas.showOriginal() }
-    var onReveal: (() -> Void)? {
-        get { canvas.onReveal }
-        set { canvas.onReveal = newValue }
-    }
+    func reveal() { canvas.reveal() }
     func watch(_ check:@escaping () -> Bool) { canvas.liveCheck = check }
     var onReturn: (() -> Void)? {
         get {canvas.onReturn}
         set {canvas.onReturn = newValue}
     }
     func show() {
-        let final = panel.frame
         let motion = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        if motion {
-            panel.alphaValue = 0
-            panel.setFrame(final.insetBy(dx:final.width*0.035,dy:final.height*0.035),display:false)
-        }
+        panel.alphaValue = motion ? 0 : 1
         panel.orderFrontRegardless()
         if motion {
             NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.21
-                context.timingFunction = CAMediaTimingFunction(controlPoints:0.16,1,0.30,1)
+                context.duration = 0.15
+                context.timingFunction = CAMediaTimingFunction(name:.easeOut)
                 panel.animator().alphaValue = 1
-                panel.animator().setFrame(final,display:true)
             }
         }
     }
@@ -82,7 +73,6 @@ final class Preview {
             context.duration = 0.14
             context.timingFunction = CAMediaTimingFunction(name:.easeIn)
             window.animator().alphaValue = 0
-            window.animator().setFrame(window.frame.insetBy(dx:window.frame.width*0.03,dy:window.frame.height*0.03),display:true)
         } completionHandler: { window.orderOut(nil) }
     }
     func hide() { panel.orderOut(nil) }
@@ -186,7 +176,7 @@ private final class PreviewCanvas: NSView {
         handle.toolTip = "Drag to move • Double-click to zoom"
         controls.addSubview(handle)
         notice.isBordered = false
-        notice.title = "Show source window ↗"
+        notice.title = "Paused · Show source ↗"
         notice.font = .systemFont(ofSize:12,weight:.medium)
         notice.contentTintColor = .white
         notice.wantsLayer = true
@@ -255,11 +245,7 @@ private final class PreviewCanvas: NSView {
         target?.onDesktop == true || liveCheck?() == true
     }
     private var clicked = false
-    var onReveal: (() -> Void)?
     @objc func reveal() {
-        if let onReveal { onReveal() } else { showOriginal() }
-    }
-    func showOriginal() {
         releaseInput()
         window?.resignKey()
         target?.reveal()
@@ -351,7 +337,7 @@ private final class PreviewCanvas: NSView {
         if stretch != nil { restoreSize = nil; return }
         if !event.modifierFlags.contains(.option) {
             guard let (target,point) = destination(event) else { NSSound.beep();return }
-            if !sourceAvailable { reveal(); return }
+            if !sourceAvailable { checkDesktop(); return }
             focusInput()
             target.click(at:point,count:event.clickCount)
             if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
@@ -413,7 +399,6 @@ private final class PreviewCanvas: NSView {
         NSAnimationContext.runAnimationGroup { context in
             context.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.16
             context.timingFunction = CAMediaTimingFunction(name:.easeOut)
-            controls.animator().setFrameOrigin(CGPoint(x:22,y:bounds.height - (visible ? 42 : 37)))
             CATransaction.begin()
             CATransaction.setAnimationDuration(context.duration)
             grips.opacity = visible || stretch != nil ? 0.95 : 0

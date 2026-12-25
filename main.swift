@@ -11,10 +11,6 @@ final class Pinlight: NSObject, NSApplicationDelegate {
     private var label = ""
     private var generation = 0
     private var detaching = false
-    private var stage: WindowStage?
-    private var preparing = false
-    private var restoring: Task<Void,Never>?
-    private var terminating = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         icon = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -66,13 +62,7 @@ final class Pinlight: NSObject, NSApplicationDelegate {
     @objc private func workspaceChanged() {
         feed?.refresh()
     }
-    @objc private func showSource() {
-        guard let stage else {preview?.reveal();return}
-        let source = stage.target
-        stop()
-        let task = restoring
-        Task { await task?.value; source.reveal() }
-    }
+    @objc private func showSource() { preview?.reveal() }
     @objc private func refreshPreview() { feed?.refresh(force:true) }
     private func options() {
         let menu = NSMenu()
@@ -85,7 +75,6 @@ final class Pinlight: NSObject, NSApplicationDelegate {
         if !CGPreflightScreenCaptureAccess() {
             add("Screen Recording Settings…", #selector(openPrivacy))
         }
-        if preparing { add("Preparing live window…") }
         add("Select Area…", #selector(selectArea))
         add("Pin Browser Tab in New Window…", #selector(pinTab))
         menu.items.last?.toolTip = "Option-click Pinlight with a Chrome or Safari tab open. Moves the tab to its own window."
@@ -125,7 +114,7 @@ final class Pinlight: NSObject, NSApplicationDelegate {
     }
     @objc private func help() {
         alert("Pinlight", """
-        Click the menu bar icon and drag a box. Press Esc to cancel.
+        Click the menu bar icon and drag a box. Pinlight leaves your window in place. Press Esc to cancel.
 
         To keep a page live, Option-click Pinlight with a Chrome or Safari tab open. Draw inside the new window. Leave that window open and use your other tabs in the original window.
 
@@ -133,7 +122,7 @@ final class Pinlight: NSObject, NSApplicationDelegate {
 
         Drag the dotted handle or Option-drag anywhere to move. Double-click the handle to zoom. Drag a corner or edge to resize.
 
-        Pinlight keeps the selected window on a temporary display. Close the preview to restore the original window. The screen may shift briefly. If moving the window isn’t supported, Pinlight keeps using the original desktop.
+        Keep the source open. If another desktop stops supplying frames, click Show Source Window to return to it. Some apps block background input.
 
         Your preview stays on this Mac. Pinlight saves no video and captures no audio.
         """)
@@ -156,16 +145,11 @@ final class Pinlight: NSObject, NSApplicationDelegate {
     }
 
     @objc private func selectArea() {
-        guard !preparing, !detaching, restoring == nil, screenReady() else {return}
-        if stage != nil {
-            stop()
-            let task = restoring
-            Task { await task?.value; if !terminating {select(nil)} }
-        } else {select(nil)}
+        guard !detaching, screenReady() else {return}
+        select(nil)
     }
     @objc private func pinTab() {
-        guard !preparing, !detaching, restoring == nil, screenReady() else {return}
-        if stage != nil { stop(); let task = restoring; Task { await task?.value; self.pinTab() }; return }
+        guard !detaching, screenReady() else {return}
         let browser = NSWorkspace.shared.frontmostApplication
         detaching = true
         Task {
@@ -198,52 +182,26 @@ final class Pinlight: NSObject, NSApplicationDelegate {
             self.stop()
             let token = self.generation
             let region = Region(screen:screen, box:box, fixed:false)
-            self.preparing = true
-            Task {
-                defer { self.preparing = false }
-                await self.open(region, token, tab)
-            }
+            Task { await self.open(region, token, tab) }
         }
     }
     private func open(_ region: Region, _ token: Int, _ tab: BrowserTab?) async {
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly:true)
             guard generation == token else { return }
-            let (originalFilter,crop,area,name,target) = try region.source(content)
+            let (filter,crop,area,name,target) = try region.source(content)
             if let tab, target?.id != tab.window || target?.pid != tab.pid {
                 throw BrowserTab.Problem.selection
             }
-            guard let target else {
+            guard target != nil else {
                 alert("Select inside one window", "Draw a box within a single app window so Pinlight knows where to send your clicks and typing.")
                 return
             }
-            var filter = originalFilter
-            if let parking = WindowStage(target) {
-                stage = parking
-                let ready = await parking.start()
-                guard generation == token else {return}
-                if ready {
-                    let updated = try await SCShareableContent.excludingDesktopWindows(false,onScreenWindowsOnly:false)
-                    guard generation == token else {return}
-                    guard let live = updated.windows.first(where: {
-                        $0.windowID == target.id && $0.owningApplication?.processID == target.pid
-                    }) else {throw CaptureError.display}
-                    filter = SCContentFilter(desktopIndependentWindow:live)
-                } else {
-                    await parking.restore()
-                    guard generation == token else {return}
-                    stage = nil
-                }
-            }
-            guard let screen = NSScreen.screens.first(where:{$0.frame == region.screen.frame}) ?? NSScreen.screens.first else {
-                throw CaptureError.display
-            }
-            let panel = Preview(screen:screen, selection:region.box,
+            let panel = Preview(screen:region.screen, selection:region.box,
                 onClose:{ [weak self] in self?.stop() },
                 onReselect:{ [weak self] in self?.selectArea() })
             panel.setCrop(crop)
             panel.setTarget(target)
-            panel.onReveal = { [weak self] in self?.showSource() }
             let session = Feed(panel.video) { [weak self] error in
                 guard let self, self.generation == token else { return }
                 self.stop()
@@ -252,9 +210,15 @@ final class Pinlight: NSObject, NSApplicationDelegate {
             panel.onReturn = { [weak session] in session?.refresh(force:true) }
             preview = panel
             feed = session
-            label = (tab == nil ? name : name + " tab") + (stage == nil ? " · Original desktop" : " · All desktops")
+            label = tab == nil ? name : name + " tab"
             refresh()
             try await session.start(filter, area:area)
+            // Avoid flashing a black rectangle while the first frame arrives.
+            for _ in 0..<40 {
+                guard generation == token else {return}
+                if session.receivingFrames {break}
+                try await Task.sleep(for:.milliseconds(15))
+            }
             if generation == token {
                 panel.show()
                 tab?.returnToPreviousWindow()
@@ -271,22 +235,8 @@ final class Pinlight: NSObject, NSApplicationDelegate {
         preview = nil
         feed?.stop()
         feed = nil
-        if let current = stage {
-            stage = nil
-            restoring = Task {
-                await current.restore()
-                self.restoring = nil
-            }
-        }
         label = ""
         refresh()
-    }
-    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        terminating = true
-        stop()
-        guard let restoring else {return .terminateNow}
-        Task { await restoring.value; sender.reply(toApplicationShouldTerminate:true) }
-        return .terminateLater
     }
     func applicationWillTerminate(_ notification: Notification) { stop() }
 }

@@ -39,7 +39,12 @@ precondition(local.origin == .zero)
 let crop = Region.crop(local,in:CGRect(origin:.zero,size:win.frame.size))
 let panel = Preview(screen:s,selection:box,onClose:{},onReselect:{})
 panel.setCrop(crop)
+let sourceBefore = win.frame
+let screensBefore = NSScreen.screens.map { $0.frame }
+let previewWindow = NSApp.windows.first { $0.title == "Live Preview" }!
+let frameBefore = previewWindow.frame
 panel.show()
+precondition(previewWindow.frame == frameBefore)
 try? await Task.sleep(for:.milliseconds(350))
 print("Layout",panel.video.frame,crop)
 precondition(panel.video.frame.maxY == panel.video.superlayer!.bounds.maxY)
@@ -86,8 +91,14 @@ let color = try await checkColor()
 print("resumed",color)
 precondition(color.greenComponent > 0.8 && color.greenComponent > color.redComponent + 0.2)
 feed.stop()
-panel.hide()
-exit(panel.video.isReadyForDisplay ? 0 : 3)
+let rendered = panel.video.isReadyForDisplay
+panel.dismiss()
+precondition(previewWindow.frame == frameBefore)
+try await Task.sleep(for:.milliseconds(220))
+precondition(!previewWindow.isVisible && win.frame == sourceBefore)
+precondition(NSScreen.screens.map { $0.frame } == screensBefore)
+print("PASS: stable preview, source and screen layout")
+exit(rendered ? 0 : 3)
 } catch {print(error);exit(4)}
 }
 app.run()
