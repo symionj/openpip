@@ -1,6 +1,6 @@
 set -euo pipefail
 dir=$(mktemp -d "${TMPDIR:-/tmp}/pinlight-input.XXXXXX")
-swiftc -target arm64-apple-macos15.0 test/input/main.swift Interaction.swift Preview.swift Capture.swift -o "$dir/check"
+swiftc -target arm64-apple-macos15.0 test/input/main.swift Interaction.swift Preview.swift Capture.swift PinSession.swift -o "$dir/check"
 cd "$dir"
 cat > page.html <<'HTML'
 <!doctype html>

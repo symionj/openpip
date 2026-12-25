@@ -69,8 +69,14 @@ extension CapturedWindow {
 }
 
 enum CaptureError: LocalizedError {
-    case display
-    var errorDescription: String? { "That display is no longer available. Select an area again." }
+    case display, window, noPicture
+    var errorDescription: String? {
+        switch self {
+        case .display: return "That display is no longer available. Select an area again."
+        case .window: return "Draw the box inside one open window."
+        case .noPicture: return "No picture arrived. Keep the window open and try again."
+        }
+    }
 }
 
 // Frame state is isolated on queue. Stream and activity lifecycle use the main actor.
@@ -91,7 +97,7 @@ final class Feed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
     private let clockLock = NSLock()
     private var lastUpdate = 0.0
     var receivingFrames: Bool {
-        clockLock.withLock { ProcessInfo.processInfo.systemUptime - lastUpdate < 1.5 }
+        clockLock.withLock { lastUpdate > 0 && ProcessInfo.processInfo.systemUptime - lastUpdate < 1.5 }
     }
     // When an app becomes inactive the stream can go idle. Ask for a fresh
     // sample from the exact same filter, never from the desktop underneath.
@@ -170,25 +176,30 @@ final class Feed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
         }
     }
     @MainActor func stop() {
-        if let stream { stream.stopCapture(completionHandler: nil) }
+        let previous = stream
         stream = nil
+        previous?.stopCapture(completionHandler: nil)
         filter = nil
         configuration = nil
         recovery?.cancel()
         refreshTask?.cancel()
         if let activity { ProcessInfo.processInfo.endActivity(activity) }
         activity = nil
-        queue.async { self.stopped = true; self.latest = nil }
+        queue.sync { stopped = true; latest = nil }
+        clockLock.withLock { lastUpdate = 0 }
     }
     func stream(_ stream: SCStream, didStopWithError error: Error) {
-        DispatchQueue.main.async { self.failure(error) }
+        let id = ObjectIdentifier(stream)
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let active = self.stream, ObjectIdentifier(active) == id else { return }
+            self.failure(error)
+        }
     }
     func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
         guard !stopped, sample.isValid, sample.imageBuffer != nil,
               let info = (CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary:false) as? [[SCStreamFrameInfo:Any]])?.first,
               info[.status] as? Int == SCFrameStatus.complete.rawValue else { return }
         lastFrame = ProcessInfo.processInfo.systemUptime
-        clockLock.withLock { lastUpdate = lastFrame }
         display(sample)
     }
     private func display(_ sample: CMSampleBuffer) {
@@ -210,11 +221,17 @@ final class Feed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
         latest = nil
         if let capture = CapturedWindow.read(sample), capture != lastCapture {
             lastCapture = capture
-            DispatchQueue.main.async { [weak self] in self?.preview?.setCapture(capture) }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.stream != nil else { return }
+                self.preview?.setCapture(capture)
+            }
         }
         if let entry = (CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary:true) as? [NSMutableDictionary])?.first {
             entry[kCMSampleAttachmentKey_DisplayImmediately] = true
         }
         renderer.enqueue(sample)
+        // A recovery screenshot or a repeated queued frame must not extend
+        // the live stream's freshness beyond the last real delivery.
+        clockLock.withLock { lastUpdate = lastFrame }
     }
 }

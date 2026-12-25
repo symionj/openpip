@@ -2,7 +2,7 @@ import AppKit
 import ScreenCaptureKit
 import AVFoundation
 
-enum Failure: Error { case chrome, unexpectedProcess, missingSource, transition, preview, frozen }
+enum Failure: Error { case chrome, unexpectedProcess, missingSource, transition, preview, frozen, staleInput }
 
 func wait(_ seconds: Double) async { try? await Task.sleep(for: .seconds(seconds)) }
 
@@ -19,8 +19,7 @@ func test() async -> Int32 {
     driver.backgroundColor = .darkGray
     driver.isReleasedWhenClosed = false
     var owned: NSRunningApplication?
-    var preview: Preview?
-    var feed: Feed?
+    var pin: PinSession?
     var result: Int32 = 1
     do {
         guard let live = LiveApp(URL(fileURLWithPath: "/Applications/Google Chrome.app")) else {
@@ -29,7 +28,10 @@ func test() async -> Int32 {
         let existing = Set(live.running.map(\.processIdentifier))
         let html = """
         <!doctype html><title>\(title)</title>
-        <style>body { color:white; font: bold 64px system-ui; text-align:center; padding-top:12vh }</style>
+        <style>
+        body { color:white; font: bold 64px system-ui; text-align:center; padding-top:12vh }
+        body::after { content:""; position:fixed; top:0; right:0; width:35%; height:100%; background:#263d58 }
+        </style>
         <body><script>
         function draw(t) {
           document.body.style.backgroundColor = 'hsl(' + (t/7 % 360) + ' 62% 36%)';
@@ -49,6 +51,7 @@ func test() async -> Int32 {
         let browser = try await NSWorkspace.shared.openApplication(at: live.url, configuration: config)
         let pid = browser.processIdentifier
         guard pid > 0, !existing.contains(pid) else { throw Failure.unexpectedProcess }
+        owned = browser
         var source: SCWindow?
         for _ in 0..<70 {
             let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
@@ -57,7 +60,6 @@ func test() async -> Int32 {
             await wait(0.15)
         }
         guard let source, let screen = NSScreen.main else { throw Failure.missingSource }
-        owned = browser
         let target = WindowTarget(id: source.windowID, pid: pid)
         if !passive {
             browser.activate(options: [])
@@ -65,13 +67,14 @@ func test() async -> Int32 {
         }
         let before = target.frame()
         let displays = NSScreen.screens.map(\.frame)
-        let panel = Preview(screen: screen, selection: source.frame, onClose: {}, onReselect: {})
-        preview = panel
-        panel.setTarget(target)
-        let session = Feed(panel) { print("Capture stopped", $0) }
-        feed = session
-        panel.watch { [weak session] in session?.receivingFrames == true }
-        try await session.start(SCContentFilter(desktopIndependentWindow: source), area: nil)
+        let moving = CGRect(x: 0.08, y: 0.38, width: 0.25, height: 0.26)
+        let selection = moving.applying(CGAffineTransform(scaleX: source.frame.width, y: source.frame.height))
+        let panel = Preview(screen: screen, selection: selection, onClose: {}, onReselect: {})
+        panel.setCrop(moving)
+        let session = PinSession(panel: panel, target: target, name: "Timer",
+                                 filter: SCContentFilter(desktopIndependentWindow: source))
+        pin = session
+        try await session.connect()
         panel.show()
         await wait(0.8)
         print("Start · source on current desktop", target.onDesktop, "size", source.frame.size)
@@ -134,6 +137,40 @@ func test() async -> Int32 {
         }
         print("Hidden source ·", pictures.count, "distinct buffers out of 32 ·", colors.count, "distinct preview samples out of 7")
         guard pictures.count >= 28, colors.count >= 5 else { throw Failure.frozen }
+        // A moving page can still contain a frozen selection. Keep the rest
+        // of the page animating so that fresh stream callbacks keep arriving.
+        guard let canvas = window.contentView,
+              let notice = canvas.subviews.first(where: { $0.identifier?.rawValue == "sourceNotice" }) as? NSButton,
+              let toggle = canvas.subviews.flatMap(\.subviews).first(where: {
+                  $0.identifier?.rawValue == "interactionToggle"
+              }) as? NSButton else { throw Failure.preview }
+        let interaction = AXIsProcessTrusted() && toggle.isEnabled
+        if interaction { toggle.performClick(nil) }
+        func mouse(_ type: NSEvent.EventType) -> NSEvent {
+            NSEvent.mouseEvent(with: type, location: .init(x: canvas.bounds.midX, y: canvas.bounds.midY),
+                               modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                               windowNumber: window.windowNumber, context: nil, eventNumber: 0,
+                               clickCount: 1, pressure: 1)!
+        }
+        canvas.mouseEntered(with: mouse(.mouseMoved))
+        panel.setCrop(moving.offsetBy(dx: 0.64, dy: 0))
+        await wait(4.2)
+        guard !target.onDesktop, session.feed?.receivingFrames == true,
+              !notice.isHidden, notice.title.contains("No change") else {
+            print("Expected still crop with active stream", target.onDesktop, notice.isHidden, notice.title)
+            throw Failure.staleInput
+        }
+        if interaction {
+            guard toggle.state == .on else { throw Failure.staleInput }
+            canvas.mouseDown(with: mouse(.leftMouseDown))
+            canvas.mouseUp(with: mouse(.leftMouseUp))
+            guard !window.isKeyWindow else { throw Failure.staleInput }
+        }
+        print("PASS repeated frames detected with interaction", interaction ? "on and focus blocked" : "off")
+        panel.setCrop(moving)
+        await wait(1.2)
+        guard !target.onDesktop, notice.isHidden, session.feed?.receivingFrames == true else { throw Failure.frozen }
+        print("PASS moving selection clears the notice")
         if switched {
             driver.toggleFullScreen(nil)
             await wait(1.3)
@@ -145,8 +182,7 @@ func test() async -> Int32 {
         print("PASS live preview, same source window and display layout")
         result = 0
     } catch { print("FAIL", error) }
-    feed?.stop()
-    preview?.hide()
+    pin?.close()
     if driver.styleMask.contains(.fullScreen) { driver.toggleFullScreen(nil); await wait(1.3) }
     driver.orderOut(nil)
     if let owned {

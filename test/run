@@ -1,1 +1,5 @@
-swiftc -target arm64-apple-macos15.0 test/main.swift Interaction.swift Preview.swift Capture.swift Picker.swift -o test/test && ./test/test
+#!/bin/bash
+set -eu
+cd "$(dirname "$0")/.."
+swiftc -target arm64-apple-macos15.0 test/main.swift Interaction.swift Preview.swift Capture.swift Picker.swift PinSession.swift Shortcut.swift -o test/test
+./test/test

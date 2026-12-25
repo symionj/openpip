@@ -1,6 +1,6 @@
 set -eu
 dir=$(mktemp -d "${TMPDIR:-/tmp}/pinlight-test.XXXXXX")
-swiftc -target arm64-apple-macos15.0 test/browser/main.swift BrowserTab.swift Preview.swift Capture.swift Interaction.swift -o "$dir/check"
+swiftc -target arm64-apple-macos15.0 test/browser/main.swift BrowserTab.swift Preview.swift Capture.swift Interaction.swift PinSession.swift -o "$dir/check"
 cd "$dir"
 echo '<title>Original</title><h1>Pinlight test</h1>' > original.html
 echo '<title>Live</title><body style="background:lime"><script>setInterval(()=>document.body.style.background=document.body.style.background=="red"?"lime":"red",440)</script></body>' > live.html

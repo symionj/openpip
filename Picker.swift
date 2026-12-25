@@ -5,6 +5,8 @@ final class Picker {
     private var panels: [SelectionPanel] = []
     private var reply: ((NSScreen?, CGRect) -> Void)?
 
+    var isActive: Bool { reply != nil }
+
     func start(_ completion: @escaping (NSScreen?, CGRect) -> Void) {
         cancel()
         reply = completion

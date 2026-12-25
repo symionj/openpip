@@ -1,6 +1,15 @@
 import AppKit
 import ScreenCaptureKit
 import AVFoundation
+import Carbon
+
+final class PressReceiver: NSView {
+    var downs: [CGPoint] = []
+    var ups: [CGPoint] = []
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with event: NSEvent) { downs.append(event.locationInWindow) }
+    override func mouseUp(with event: NSEvent) { ups.append(event.locationInWindow) }
+}
 
 func check(_ success: Bool, _ message: String) {
     guard success else {
@@ -11,6 +20,69 @@ func check(_ success: Bool, _ message: String) {
 
 func near(_ lhs: CGPoint, _ rhs: CGPoint, tolerance: CGFloat = 1) -> Bool {
     abs(lhs.x - rhs.x) < tolerance && abs(lhs.y - rhs.y) < tolerance
+}
+
+// Send the Carbon message only to this process. Never send a global keystroke.
+@MainActor
+func checkShortcut() {
+    let shortcut = AreaShortcut()
+    let picker = Picker()
+    defer { shortcut.stop(); picker.cancel() }
+    var count = 0
+    let registered = shortcut.start {
+        count += 1
+        picker.start { _, _ in }
+    }
+    check(registered && shortcut.registered, "Register ⌘⇧4 (quit any other copy with this shortcut enabled)")
+    let conflict = AreaShortcut()
+    check(!conflict.start { count += 10 } && !conflict.registered, "Conflicting shortcut stays off")
+    var event: EventRef?
+    check(CreateEvent(nil, OSType(kEventClassKeyboard), UInt32(kEventHotKeyPressed), GetCurrentEventTime(),
+                      0, &event) == noErr, "Create shortcut event")
+    guard let event else { exit(1) }
+    defer { ReleaseEvent(event) }
+    func send(_ signature: OSType, _ key: UInt32) {
+        var identifier = EventHotKeyID(signature: signature, id: key)
+        check(SetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+                                MemoryLayout<EventHotKeyID>.size, &identifier) == noErr, "Set shortcut ID")
+        _ = SendEventToEventTarget(event, GetApplicationEventTarget())
+    }
+    let id = AreaShortcut.id
+    send(id.signature, 5)
+    send(0, id.id)
+    check(count == 0 && !picker.isActive, "Ignore unrelated shortcuts")
+    send(id.signature, id.id)
+    check(count == 1 && picker.isActive, "Shortcut opens picker exactly once")
+    picker.cancel()
+    shortcut.stop()
+    send(id.signature, id.id)
+    check(!shortcut.registered && !picker.isActive && count == 1, "Shortcut off removes handler")
+    check(shortcut.start { count += 1 }, "Release and re-register shortcut")
+    send(id.signature, id.id)
+    check(count == 2 && !picker.isActive, "Only current action runs")
+    print("PASS ⌘⇧4 registration, conflict, picker, unrelated events, off and on")
+}
+
+@MainActor
+func checkZoom(_ window: NSWindow, screen: NSScreen) async throws {
+    let original = window.frame
+    let handle = window.contentView!.subviews.flatMap(\.subviews).first { $0.toolTip?.contains("Double-click to zoom") == true }!
+    let edge = CGRect(origin: screen.visibleFrame.origin, size: original.size)
+    for location in [original, edge] {
+        window.setFrame(location, display: true)
+        let before = window.frame
+        for i in 0..<2 {
+            let event = NSEvent.mouseEvent(with: .leftMouseDown, location: .zero, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 2, pressure: 1)!
+            handle.mouseDown(with: event)
+            try await Task.sleep(for: .milliseconds(360))
+            if i == 0 { check(window.frame.width > before.width, "Zoom in") }
+        }
+        check(window.frame == before, "Restore frame \(before), got \(window.frame)")
+    }
+    window.setFrame(original, display: true)
+    print("PASS zoom restores size and position, including at screen edges")
 }
 
 func checkLayout() {
@@ -58,10 +130,14 @@ func checkLayout() {
 func checkActivity() {
     var tracker = PictureActivity()
     check(!tracker.unchanged(1, at: 5), "Initial picture")
+    check(!tracker.recentlyChanged(at: 5), "A single frame cannot unlock off-desktop input")
     check(!tracker.unchanged(1, at: 7.9), "Ignore short pauses")
     check(tracker.unchanged(1, at: 8), "Repeated frames are still")
     check(!tracker.unchanged(2, at: 8.1), "Updated picture clears notice")
+    check(tracker.recentlyChanged(at: 8.1), "Motion confirms a live picture")
+    check(!tracker.recentlyChanged(at: 11.2), "Off-desktop input expires between monitor ticks")
     check(!tracker.unchanged(nil, at: 20), "No guess for an unsupported buffer")
+    check(!tracker.recentlyChanged(at: 20), "Missing picture blocks input")
     for format in [kCVPixelFormatType_32BGRA, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
                    kCVPixelFormatType_420YpCbCr8BiPlanarFullRange] {
         var storage: CVPixelBuffer?
@@ -100,6 +176,7 @@ MainActor.assumeIsolated {
     Task { @MainActor in
         checkLayout()
         checkActivity()
+        checkShortcut()
         guard let s = NSScreen.main else { exit(1) }
         let picker = Picker()
         var canceled = false
@@ -110,7 +187,7 @@ MainActor.assumeIsolated {
         let win = NSWindow(contentRect: CGRect(x: 120, y: 160, width: 520, height: 320),
                            styleMask: [.borderless], backing: .buffered, defer: false)
         win.backgroundColor = .black
-        let corner = NSView(frame: CGRect(x: 360, y: 0, width: 160, height: 240))
+        let corner = PressReceiver(frame: CGRect(x: 360, y: 0, width: 160, height: 240))
         corner.autoresizingMask = [.minXMargin, .maxYMargin]
         corner.wantsLayer = true
         corner.layer?.backgroundColor = NSColor.red.cgColor
@@ -121,9 +198,9 @@ MainActor.assumeIsolated {
         let local = Region.topLeft(box, in: win.frame)
         check(local.origin == CGPoint(x: 360, y: 80), "Top-left coordinate conversion")
         let crop = Region.crop(local, in: CGRect(origin: .zero, size: win.frame.size))
-        let panel = Preview(screen: s, selection: box, onClose: {}, onReselect: {})
+        var reselected = false
+        let panel = Preview(screen: s, selection: box, onClose: {}, onReselect: { reselected = true })
         panel.setCrop(crop)
-        panel.setTarget(WindowTarget(id: UInt32(win.windowNumber), pid: getpid()))
         let sourceBefore = win.frame
         let screensBefore = NSScreen.screens.map { $0.frame }
         let pv = NSApp.windows.first { $0.title == "Live Preview" }!
@@ -133,12 +210,14 @@ MainActor.assumeIsolated {
             $0.identifier?.rawValue == "interactionToggle"
         } as! NSButton
         check(toggle.image != nil && toggle.state == .off && !pv.canBecomeKey, "View-only by default")
-        let feed = Feed(panel) { print("Capture error", $0); exit(3) }
-        panel.watch { [weak feed] in feed?.receivingFrames == true }
         do {
             let content = try await SCShareableContent.currentProcess
             let w = content.windows.first { Int($0.windowID) == win.windowNumber }!
-            try await feed.start(SCContentFilter(desktopIndependentWindow: w), area: nil)
+            let session = PinSession(panel: panel, target: WindowTarget(id: w.windowID, pid: getpid()),
+                                     name: "Test", filter: SCContentFilter(desktopIndependentWindow: w))
+            try await session.connect()
+            check(!pv.isVisible && session.feed?.receivingFrames == true, "Picture ready before reveal")
+            print("PASS new pin has a picture before being shown")
             panel.show()
             try await Task.sleep(for: .milliseconds(500))
             check(pv.frame == frameBefore && win.frame == sourceBefore, "Stable preview and source")
@@ -209,16 +288,114 @@ MainActor.assumeIsolated {
             try await verify(2, "Bottom edge after source widens")
             check(pv.frame == frameBefore, "Source resize did not move the preview")
             win.setFrame(sourceBefore, display: true)
-            feed.refresh(force: true)
+            session.refresh(force: true)
             corner.layer?.backgroundColor = NSColor(srgbRed: 0, green: 1, blue: 0, alpha: 1).cgColor
             try await verify(1, "Restored source and refreshed capture")
             check(panel.video.isReadyForDisplay, "Renderer has a picture")
-            feed.stop()
-            panel.dismiss()
+            try await checkZoom(pv, screen: s)
+            let notice = canvas.subviews.first { $0.identifier?.rawValue == "sourceNotice" } as! NSButton
+            func interruption(_ code: SCStreamError.Code) -> NSError {
+                NSError(domain: SCStreamError.errorDomain, code: code.rawValue)
+            }
+            @MainActor func checkReconnect(_ channel: Int, _ label: String) async throws {
+                for _ in 0..<70 {
+                    if toggle.isEnabled && notice.isHidden && session.feed?.receivingFrames == true { break }
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+                check(toggle.state == .off && toggle.isEnabled && notice.isHidden && pv.isVisible,
+                      "Reconnect returns to view-only")
+                try await verify(channel, label)
+            }
+            if AXIsProcessTrusted() {
+                try await clickPointer()
+                let event = NSEvent.mouseEvent(with: .leftMouseDown,
+                    location: CGPoint(x: canvas.bounds.midX, y: canvas.bounds.midY), modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: pv.windowNumber,
+                    context: nil, eventNumber: 2, clickCount: 1, pressure: 1)!
+                canvas.mouseDown(with: event)
+                for _ in 0..<40 {
+                    if !corner.downs.isEmpty { break }
+                    try await Task.sleep(for: .milliseconds(25))
+                }
+                check(corner.downs.count == 1, "Mouse down received before moving the source")
+                win.setFrameOrigin(CGPoint(x: sourceBefore.maxX + 20, y: sourceBefore.minY))
+                try await Task.sleep(for: .milliseconds(150))
+                panel.hide()
+                for _ in 0..<40 {
+                    if !corner.ups.isEmpty { break }
+                    try await Task.sleep(for: .milliseconds(25))
+                }
+                check(corner.ups.count == 1 && near(corner.ups[0], corner.downs[0]),
+                      "Mouse release after source moves, downs \(corner.downs) ups \(corner.ups)")
+                print("PASS interrupted drag releases in the moved source window")
+                win.setFrame(sourceBefore, display: true)
+                panel.show()
+                try await Task.sleep(for: .milliseconds(200))
+            }
+            let initialFeed = session.feed
+            session.interrupted(interruption(.internalError))
+            check(pv.isVisible && !toggle.isEnabled && toggle.state == .off && !pv.canBecomeKey &&
+                  !notice.isHidden && !notice.isEnabled && initialFeed?.receivingFrames == false,
+                  "Stream loss keeps panel and disables interaction")
+            corner.layer?.backgroundColor = NSColor.red.cgColor
+            try await checkReconnect(0, "Automatic recovery from simulated stream loss")
+            check(session.feed !== initialFeed, "Replacement stream installed")
+            session.interrupted(interruption(.internalError))
+            check(!notice.isHidden && notice.isEnabled && notice.title.contains("Retry") && !toggle.isEnabled,
+                  "Rapid errors require manual retry")
+            notice.performClick(nil)
+            corner.layer?.backgroundColor = NSColor.blue.cgColor
+            try await checkReconnect(2, "Manual retry after a second error")
+            var userStopped = false
+            session.onUserStop = { userStopped = true }
+            session.interrupted(interruption(.userStopped))
+            session.refresh(force: true)
+            try await Task.sleep(for: .milliseconds(600))
+            check(userStopped && session.feed == nil && !pv.isVisible && !reselected, "User stop never retries")
+            print("PASS user stop respected")
             try await Task.sleep(for: .milliseconds(220))
             check(!pv.isVisible && win.frame == sourceBefore, "Stable source after close")
             check(NSScreen.screens.map { $0.frame } == screensBefore, "Display layout unchanged")
             print("PASS stable preview, source and screen layout")
+
+            // Close an actual source. Depending on the OS, the stream may
+            // stop with an error or simply stop producing any new frames.
+            var disposable: NSWindow? = NSWindow(contentRect: sourceBefore, styleMask: [.borderless],
+                                                 backing: .buffered, defer: false)
+            disposable?.isReleasedWhenClosed = false
+            disposable?.backgroundColor = .systemPurple
+            disposable?.orderFrontRegardless()
+            try await Task.sleep(for: .milliseconds(260))
+            let item = try await SCShareableContent.currentProcess.windows.first {
+                Int($0.windowID) == disposable?.windowNumber
+            }!
+            let second = PinSession(panel: panel, target: WindowTarget(id: item.windowID, pid: getpid()),
+                                    name: "Disposable", filter: SCContentFilter(desktopIndependentWindow: item))
+            try await second.connect()
+            panel.show()
+            try await Task.sleep(for: .milliseconds(260))
+            disposable?.close()
+            disposable = nil
+            for _ in 0..<45 {
+                if !notice.isHidden && notice.title.contains("Reselect") { break }
+                try await Task.sleep(for: .milliseconds(80))
+            }
+            check(second.feed == nil && pv.isVisible && !toggle.isEnabled && !notice.isHidden &&
+                  notice.title.contains("Reselect"), "Closed source offers reselect, got \(notice.title)")
+            notice.performClick(nil)
+            check(reselected, "Reselect opens picker callback")
+            second.close()
+            print("PASS closed source disables input and offers reselect")
+            try await Task.sleep(for: .milliseconds(220))
+            let finalPin = PinSession(panel: panel, target: WindowTarget(id: w.windowID, pid: getpid()),
+                                      name: "Test", filter: SCContentFilter(desktopIndependentWindow: w))
+            try await finalPin.connect()
+            panel.show()
+            finalPin.interrupted(interruption(.failedApplicationConnectionInterrupted))
+            finalPin.close()
+            try await Task.sleep(for: .milliseconds(700))
+            check(!pv.isVisible && finalPin.feed == nil, "Close cancels delayed reconnect")
+            print("PASS closing during recovery prevents reopening")
             exit(0)
         } catch { print(error); exit(4) }
     }

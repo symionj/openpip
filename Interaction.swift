@@ -5,13 +5,22 @@ struct WindowTarget {
     let id: CGWindowID
     let pid: pid_t
 
-    func frame() -> CGRect? {
+    // Read geometry and desktop visibility from a single WindowServer snapshot.
+    // A closed window is different from a window on another Space.
+    struct State {
+        let frame: CGRect
+        let onDesktop: Bool
+    }
+    var state: State? {
         guard let info = (CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String:Any]])?.first,
               info[kCGWindowOwnerPID as String] as? Int32 == pid,
               info[kCGWindowNumber as String] as? UInt32 == id,
-              let bounds = info[kCGWindowBounds as String] as? NSDictionary else { return nil }
-        return CGRect(dictionaryRepresentation: bounds as CFDictionary)
+              let bounds = info[kCGWindowBounds as String] as? NSDictionary,
+              let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { return nil }
+        return State(frame: frame, onDesktop: info[kCGWindowIsOnscreen as String] as? Bool == true)
     }
+    func frame() -> CGRect? { state?.frame }
+    var onDesktop: Bool { state?.onDesktop == true }
 
     // macOS needs a window-local point for background events. Disable input if unavailable.
     typealias SetPoint = @convention(c) (CGEvent, CGPoint) -> Void
@@ -139,12 +148,6 @@ extension WindowTarget {
 }
 
 extension WindowTarget {
-    var onDesktop: Bool {
-        guard let info = (CGWindowListCopyWindowInfo(.optionIncludingWindow,id) as? [[String:Any]])?.first,
-              info[kCGWindowOwnerPID as String] as? Int32 == pid else { return false }
-        return info[kCGWindowIsOnscreen as String] as? Bool == true
-    }
-
     // A window on a different Space can keep a valid ID and stale coordinates.
     // Raise only the original window. Never repeat a click after switching Spaces.
     @MainActor func reveal() {

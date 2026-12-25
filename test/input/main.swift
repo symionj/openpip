@@ -42,12 +42,11 @@ Task { @MainActor in
     let selection = CGRect(x: f.width - 240, y: f.height - 360, width: 240, height: 360)
     let preview = Preview(screen: NSScreen.main!, selection: selection, onClose: {}, onReselect: {})
     preview.setCrop(Region.crop(selection, in: CGRect(origin: .zero, size: f.size)))
-    preview.setTarget(target)
-    let feed = Feed(preview) { print("Capture failed", $0); exit(2) }
-    preview.watch { [weak feed] in feed?.receivingFrames == true }
     let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
     guard let source = content.windows.first(where: { $0.windowID == id }) else { exit(2) }
-    try await feed.start(SCContentFilter(desktopIndependentWindow: source), area: nil)
+    let pin = PinSession(panel: preview, target: target, name: "Text field",
+                         filter: SCContentFilter(desktopIndependentWindow: source))
+    try await pin.connect()
     preview.show()
     await wait(0.45)
     let panel = app.windows.first { $0.title == "Live Preview" }!
@@ -150,8 +149,7 @@ Task { @MainActor in
     typeKey("\u{1b}", 53)
     await wait(0.15)
     check(!panel.isKeyWindow && button.state == .on, "Escape releases typing without changing the toggle")
-    feed.stop()
-    preview.dismiss()
+    pin.close()
     exit(0)
 }
 app.run()

@@ -6,12 +6,11 @@ import ServiceManagement
 final class Pinlight: NSObject, NSApplicationDelegate {
     private var icon: NSStatusItem!
     private let picker = Picker()
-    private var preview: Preview?
-    private var feed: Feed?
-    private var label = ""
+    private let shortcut = AreaShortcut()
+    private var pin: PinSession?
+    private var pending: PinSession?
     private var generation = 0
     private var detaching = false
-    private var source: WindowTarget?
     private var launching = false
     private var prepared = [String: NSRunningApplication]()
 
@@ -25,6 +24,9 @@ final class Pinlight: NSObject, NSApplicationDelegate {
                        NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
             center.addObserver(self,selector:#selector(workspaceChanged),name:change,object:nil)
         }
+        if !CommandLine.arguments.contains("--check-access") && !UserDefaults.standard.bool(forKey:"ShortcutDisabled") {
+            enableShortcut()
+        }
         refresh()
         if CommandLine.arguments.contains("--check-access") {
             print("Screen:",CGPreflightScreenCaptureAccess(),"Control:",AXIsProcessTrusted())
@@ -32,11 +34,32 @@ final class Pinlight: NSObject, NSApplicationDelegate {
         }
     }
 
+    private func enableShortcut() {
+        shortcut.start { [weak self] in
+            guard let self, NSApp.modalWindow == nil, !self.picker.isActive else {return}
+            self.selectArea()
+        }
+    }
+
+    @objc private func toggleShortcut() {
+        if shortcut.registered {
+            shortcut.stop()
+        } else {
+            enableShortcut()
+            if !shortcut.registered {
+                alert("⌘⇧4 is in use", "Check Keyboard → Keyboard Shortcuts → Screenshots in System Settings, or free the shortcut in another app. You can still click Pinlight to select an area.")
+                return
+            }
+        }
+        UserDefaults.standard.set(!shortcut.registered, forKey:"ShortcutDisabled")
+        refresh()
+    }
+
     private let styles = ["Focus", "Layers", "Orbit", "Spark", "Pin", "Live", "Original"]
     private var chosen: String { UserDefaults.standard.string(forKey: "MenuIcon") ?? "Focus" }
 
     private func art(_ name: String) -> NSImage? {
-        let fallback = NSImage(systemSymbolName: feed == nil ? "pip" : "pip.fill", accessibilityDescription: "Pinlight")
+        let fallback = NSImage(systemSymbolName: pin == nil ? "pip" : "pip.fill", accessibilityDescription: "Pinlight")
         guard name != "Original", let url = Bundle.main.url(forResource: name + "@2x", withExtension: "png"),
               let image = NSImage(contentsOf: url) else { return fallback }
         image.size = NSSize(width:18,height:18)
@@ -52,7 +75,8 @@ final class Pinlight: NSObject, NSApplicationDelegate {
 
     private func refresh() {
         icon.button?.image = art(chosen)
-        icon.button?.toolTip = "Pinlight • Click to select • Option-click to pin a browser tab • Right-click for options"
+        let key = shortcut.registered ? " or press ⌘⇧4" : ""
+        icon.button?.toolTip = "Pinlight • Click" + key + " to select • Right-click for options"
     }
 
     @objc private func click() {
@@ -63,10 +87,10 @@ final class Pinlight: NSObject, NSApplicationDelegate {
         else { selectArea() }
     }
     @objc private func workspaceChanged() {
-        feed?.refresh()
+        pin?.refresh()
     }
-    @objc private func showSource() { preview?.reveal() }
-    @objc private func refreshPreview() { feed?.refresh(force:true) }
+    @objc private func showSource() { pin?.panel.reveal() }
+    @objc private func refreshPreview() { pin?.refresh(force:true) }
     private func options() {
         let menu = NSMenu()
         func add(_ title: String, _ action: Selector? = nil, _ checked: Bool = false) {
@@ -74,11 +98,15 @@ final class Pinlight: NSObject, NSApplicationDelegate {
             item.target = self
             item.state = checked ? .on : .off
         }
-        add(label.isEmpty ? "Pinlight" : "Pinlight · " + label)
+        add(pin.map { "Pinlight · " + $0.name } ?? "Pinlight")
         if !CGPreflightScreenCaptureAccess() {
             add("Screen Recording Settings…", #selector(openPrivacy))
         }
         add("Select Area…", #selector(selectArea))
+        if shortcut.registered {
+            menu.items.last?.keyEquivalent = "4"
+            menu.items.last?.keyEquivalentModifierMask = [.command, .shift]
+        }
         add("Pin Browser Tab in New Window…", #selector(pinTab))
         menu.items.last?.toolTip = "Option-click Pinlight with a Chrome or Safari tab open. Moves the tab to its own window."
         let apps = NSMenu()
@@ -97,7 +125,7 @@ final class Pinlight: NSObject, NSApplicationDelegate {
             add("Keep Apps Live Across Desktops")
             menu.items.last?.submenu = apps
         }
-        if feed != nil {
+        if pin != nil {
             add("Show Source Window", #selector(showSource))
             add("Refresh Preview", #selector(refreshPreview))
             add("Close Preview", #selector(stop))
@@ -111,6 +139,11 @@ final class Pinlight: NSObject, NSApplicationDelegate {
             item.state = name == chosen ? .on : .off
         }
         menu.addItem(withTitle:"Menu Bar Icon", action:nil, keyEquivalent:"").submenu = icons
+        let conflict = !shortcut.registered && !UserDefaults.standard.bool(forKey:"ShortcutDisabled")
+        add(conflict ? "⌘⇧4 in use · Try again" : "Use ⌘⇧4 for Pinlight", #selector(toggleShortcut), shortcut.registered)
+        menu.items.last?.toolTip = shortcut.registered
+            ? "Turn off to return ⌘⇧4 to Mac screenshots."
+            : "Use ⌘⇧4 for area selection while Pinlight is running."
         add("Open at Login", #selector(login), SMAppService.mainApp.status == .enabled)
         add("How to Use Pinlight", #selector(help))
         menu.addItem(.separator())
@@ -160,7 +193,7 @@ final class Pinlight: NSObject, NSApplicationDelegate {
             defer { launching = false }
             do {
                 prepared[item.id] = try await item.start(restarting: current)
-                if let current, source?.pid == current.processIdentifier { stop() }
+                if let current, pin?.target.pid == current.processIdentifier { stop() }
             } catch {
                 alert("Couldn’t start \(item.name)", error.localizedDescription)
             }
@@ -180,7 +213,7 @@ final class Pinlight: NSObject, NSApplicationDelegate {
     }
     @objc private func help() {
         alert("How to pin an area", """
-        Click Pinlight in the menu bar, then drag a box around what you want to see.
+        \(shortcut.registered ? "Press ⌘⇧4 or click Pinlight." : "Click Pinlight in the menu bar.") Drag a box to pin an area. Esc cancels.
 
         Drag the preview to move it or a corner to resize. Click the pointer to interact.
 
@@ -205,11 +238,11 @@ final class Pinlight: NSObject, NSApplicationDelegate {
     }
 
     @objc private func selectArea() {
-        guard !detaching, screenReady() else {return}
+        guard !detaching, !picker.isActive, screenReady() else {return}
         select(nil)
     }
     @objc private func pinTab() {
-        guard !detaching, screenReady() else {return}
+        guard !detaching, !picker.isActive, screenReady() else {return}
         let browser = NSWorkspace.shared.frontmostApplication
         detaching = true
         Task {
@@ -235,79 +268,74 @@ final class Pinlight: NSObject, NSApplicationDelegate {
         return true
     }
     private func select(_ tab: BrowserTab?) {
-        preview?.hide()
+        guard !picker.isActive else { return }
+        generation += 1
+        let token = generation
+        pending?.close()
+        pending = nil
+        pin?.panel.hide()
         picker.start { [weak self] screen, box in
-            guard let self else { return }
-            guard let screen else { self.preview?.show(); return }
-            self.stop()
-            let token = self.generation
+            guard let self, token == self.generation else { return }
+            guard let screen else { self.pin?.panel.show(); return }
             let region = Region(screen:screen, box:box, fixed:false)
             Task { await self.open(region, token, tab) }
         }
     }
+
     private func open(_ region: Region, _ token: Int, _ tab: BrowserTab?) async {
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly:true)
             guard generation == token else { return }
-            let (filter,crop,area,name,target) = try region.source(content)
+            let (filter,crop,_,name,target) = try region.source(content)
             if let tab, target?.id != tab.window || target?.pid != tab.pid {
                 throw BrowserTab.Problem.selection
             }
-            guard target != nil else {
-                alert("Select inside one window", "Draw a box within a single app window so Pinlight knows where to send your clicks and typing.")
-                return
-            }
+            guard let target else { throw CaptureError.window }
             let panel = Preview(screen:region.screen, selection:region.box,
                 onClose:{ [weak self] in self?.stop() },
                 onReselect:{ [weak self] in self?.selectArea() })
             panel.setCrop(crop)
-            panel.setTarget(target)
-            source = target
-            if let target, let url = NSRunningApplication(processIdentifier:target.pid)?.bundleURL,
+            let candidate = PinSession(panel:panel, target:target, name:tab == nil ? name : name + " tab", filter:filter)
+            pending = candidate
+            candidate.onUserStop = { [weak self, weak candidate] in
+                guard let self, let candidate, self.pin === candidate else { return }
+                self.stop()
+            }
+            if let url = NSRunningApplication(processIdentifier:target.pid)?.bundleURL,
                let item = LiveApp(url), prepared[item.id]?.processIdentifier != target.pid {
-                panel.onSetup = { [weak self] in
-                    guard let self, self.generation == token else { return }
+                panel.onSetup = { [weak self, weak candidate] in
+                    guard let self, let candidate, self.pin === candidate else { return }
                     self.prepare(item, from: target)
                 }
             }
-            let session = Feed(panel) { [weak self] error in
-                guard let self, self.generation == token else { return }
-                self.stop()
-            }
-            panel.watch { [weak session] in session?.receivingFrames == true }
-            panel.onReturn = { [weak session] in session?.refresh(force:true) }
-            preview = panel
-            feed = session
-            label = tab == nil ? name : name + " tab"
+            try await candidate.connect()
+            guard generation == token, pending === candidate else { candidate.close(); return }
+            guard candidate.feed != nil else { throw CaptureError.noPicture }
+            pending = nil
+            pin?.close()
+            pin = candidate
             refresh()
-            try await session.start(filter, area:area)
-            // Avoid flashing a black rectangle while the first frame arrives.
-            for _ in 0..<40 {
-                guard generation == token else {return}
-                if session.receivingFrames {break}
-                try await Task.sleep(for:.milliseconds(15))
-            }
-            if generation == token {
-                panel.show()
-                tab?.returnToPreviousWindow()
-            }
+            panel.show()
+            tab?.returnToPreviousWindow()
         } catch {
             guard generation == token else { return }
-            stop()
-            alert("Couldn’t start the preview", error.localizedDescription, settings: !CGPreflightScreenCaptureAccess())
+            pending?.close()
+            pending = nil
+            pin?.panel.show()
+            if error is CancellationError { return }
+            alert("Couldn’t pin that area", error.localizedDescription, settings: !CGPreflightScreenCaptureAccess())
         }
     }
     @objc private func stop() {
         generation += 1
-        preview?.dismiss()
-        preview = nil
-        feed?.stop()
-        feed = nil
-        source = nil
-        label = ""
+        picker.cancel()
+        pending?.close()
+        pending = nil
+        pin?.close()
+        pin = nil
         refresh()
     }
-    func applicationWillTerminate(_ notification: Notification) { stop() }
+    func applicationWillTerminate(_ notification: Notification) { shortcut.stop(); stop() }
 }
 
 MainActor.assumeIsolated {

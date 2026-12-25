@@ -22,18 +22,19 @@ guard let w = content.windows.first(where:{$0.windowID == tab.window}) else {exi
 print("fixture",w.title ?? "missing")
 let panel = Preview(screen:NSScreen.main!,selection:CGRect(x:20,y:20,width:320,height:200),onClose:{},onReselect:{})
 panel.setCrop(CGRect(x:0.4,y:0.45,width:0.2,height:0.2))
+let pin = PinSession(panel:panel, target:WindowTarget(id:w.windowID,pid:pid), name:"Tab",
+                     filter:SCContentFilter(desktopIndependentWindow:w))
+try await pin.connect()
 panel.show()
-let feed = Feed(panel) {print($0)}
-try await feed.start(SCContentFilter(desktopIndependentWindow:w),area:nil)
 try await Task.sleep(for:.milliseconds(450))
 tab.returnToPreviousWindow()
-feed.refresh()
+pin.refresh()
 let context = CIContext()
 var colors = Set<String>()
 for index in 0..<30 {
     if index >= 12 && colors.count == 2 {break}
     try await Task.sleep(for:.milliseconds(260))
-    if index == 5 {feed.refresh(force:true)}
+    if index == 5 {pin.refresh(force:true)}
     guard let buffer = panel.video.sampleBufferRenderer.displayedPixelBuffer() else {continue}
     let image = CIImage(cvPixelBuffer:buffer)
     guard let img = context.createCGImage(image,from:CGRect(x:image.extent.midX,y:image.extent.midY,width:1,height:1)) else {continue}
@@ -43,7 +44,7 @@ for index in 0..<30 {
     if color.greenComponent > 0.8 && color.redComponent < 0.75 { colors.insert("green") }
 }
 print("background updates",colors)
-feed.stop()
+pin.close()
 guard colors.count == 2 else {exit(7)}
 try await Task.sleep(for:.milliseconds(400))
 print("restored", BrowserTab.windows(pid))
