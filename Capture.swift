@@ -59,7 +59,25 @@ final class Feed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
     private var activity: NSObjectProtocol?
     private var refreshTask: Task<Void,Never>?
     private var lastFrame = 0.0
-    private var lastDisplayed: CMSampleBuffer?
+    private var configuration: SCStreamConfiguration?
+    private var recovery: Task<Void,Never>?
+    private let clockLock = NSLock()
+    private var lastUpdate = 0.0
+    var receivingFrames: Bool {
+        clockLock.withLock { ProcessInfo.processInfo.systemUptime - lastUpdate < 1.5 }
+    }
+    // When an app becomes inactive the stream can go idle. Ask for a fresh
+    // sample from the exact same filter, never from the desktop underneath.
+    @MainActor private func recoverFrame() async {
+        guard let stream, let filter, let configuration, !receivingFrames else { return }
+        let started = ProcessInfo.processInfo.systemUptime
+        guard let sample = try? await SCScreenshotManager.captureSampleBuffer(contentFilter:filter,configuration:configuration),
+              sample.isValid, sample.imageBuffer != nil, self.stream === stream, !Task.isCancelled else {return}
+        queue.sync {
+            guard !self.stopped, !self.paused, self.lastFrame < started else {return}
+            self.display(sample)
+        }
+    }
     private var retryPending = false
     private var stopped = false
 
@@ -71,15 +89,14 @@ final class Feed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
             let stale = await withCheckedContinuation { reply in
                 self.queue.async {
                     let stale = ProcessInfo.processInfo.systemUptime - self.lastFrame > 0.6
-                    if !self.stopped && !self.paused && (stale || force), let frame = self.lastDisplayed {
-                        self.display(frame)
-                    }
                     reply.resume(returning: stale || force)
                 }
             }
             guard stale, !Task.isCancelled, self.stream === stream else {return}
             // Refresh the same source, even when a new window covers the original.
             try? await stream.updateContentFilter(filter)
+            try? await Task.sleep(for:.milliseconds(300))
+            if !Task.isCancelled { await self.recoverFrame() }
         }
     }
     init(_ video: AVSampleBufferDisplayLayer, failure: @escaping (Error) -> Void) {
@@ -115,16 +132,26 @@ final class Feed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
         self.filter = filter
         activity = ProcessInfo.processInfo.beginActivity(options:[.userInitiatedAllowingIdleSystemSleep],reason:"Rendering a live Pinlight preview")
         try await session.startCapture()
-        if stream == nil { try? await session.stopCapture() }
+        guard stream != nil else {try? await session.stopCapture();return}
+        configuration = config
+        recovery = Task { [weak self] in
+            while !Task.isCancelled && self != nil {
+                try? await Task.sleep(for:.seconds(3))
+                guard !Task.isCancelled else {return}
+                await self?.recoverFrame()
+            }
+        }
     }
     @MainActor func stop() {
         if let stream { stream.stopCapture(completionHandler: nil) }
         stream = nil
         filter = nil
+        configuration = nil
+        recovery?.cancel()
         refreshTask?.cancel()
         if let activity { ProcessInfo.processInfo.endActivity(activity) }
         activity = nil
-        queue.async { self.stopped = true; self.latest = nil; self.lastDisplayed = nil }
+        queue.async { self.stopped = true; self.latest = nil }
     }
     func stream(_ stream: SCStream, didStopWithError error: Error) {
         DispatchQueue.main.async { self.failure(error) }
@@ -134,6 +161,7 @@ final class Feed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
               let info = (CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary:false) as? [[SCStreamFrameInfo:Any]])?.first,
               info[.status] as? Int == SCFrameStatus.complete.rawValue else { return }
         lastFrame = ProcessInfo.processInfo.systemUptime
+        clockLock.withLock { lastUpdate = lastFrame }
         if paused { latest = sample; return }
         display(sample)
     }
@@ -154,7 +182,7 @@ final class Feed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
             return
         }
         latest = nil
-        lastDisplayed = sample
+
         if let entry = (CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary:true) as? [NSMutableDictionary])?.first {
             entry[kCMSampleAttachmentKey_DisplayImmediately] = true
         }

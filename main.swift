@@ -62,6 +62,7 @@ final class Pinlight: NSObject, NSApplicationDelegate {
     @objc private func workspaceChanged() {
         feed?.refresh()
     }
+    @objc private func showSource() { preview?.reveal() }
     @objc private func refreshPreview() { feed?.refresh(force:true) }
     private func options() {
         let menu = NSMenu()
@@ -78,6 +79,7 @@ final class Pinlight: NSObject, NSApplicationDelegate {
         add("Pin Browser Tab in New Window…", #selector(pinTab))
         menu.items.last?.toolTip = "Option-click Pinlight with a Chrome or Safari tab open. Moves the tab to its own window."
         if feed != nil {
+            add("Show Source Window", #selector(showSource))
             add("Refresh Preview", #selector(refreshPreview))
             add("Close Preview", #selector(stop))
         }
@@ -120,7 +122,7 @@ final class Pinlight: NSObject, NSApplicationDelegate {
 
         Drag the dotted handle or Option-drag anywhere to move. Double-click the handle to zoom. Drag a corner or edge to resize.
 
-        Draw inside one window. Leave the original window open and unminimized. Some apps block background input.
+        Keep the source open. If another desktop stops supplying frames, click Show Source Window to return to it. Some apps block background input.
 
         Your preview stays on this Mac. Pinlight saves no video and captures no audio.
         """)
@@ -204,6 +206,8 @@ final class Pinlight: NSObject, NSApplicationDelegate {
                 guard let self, self.generation == token else { return }
                 self.stop()
             }
+            panel.watch { [weak session] in session?.receivingFrames == true }
+            panel.onReturn = { [weak session] in session?.refresh(force:true) }
             preview = panel
             feed = session
             label = tab == nil ? name : name + " tab"

@@ -19,7 +19,7 @@ In Chrome, open the page with at least one other tab in the same window. Option-
 
 This uses the browser’s English menu command and Accessibility. Safari can also work when it offers the same command. For other browsers, move the tab to its own window first, then use Select Area. Regular Select Area follows a window, including changes to its active tab.
 
-Pinlight refreshes stalled previews when you switch apps or desktops. Right-click the icon and choose **Refresh Preview** to retry manually. A page or app that stops drawing in the background, protected video, or a minimized window can still stop supplying frames.
+Pinlight stays above other windows across desktops. When the source stops updating, Pinlight requests fresh frames from the same window. If a source on a different desktop stops supplying frames, click **Show source window** to return to it. That first click only switches desktops. Click again when the window is live. To avoid desktop switches, keep both apps in ordinary windows on the same desktop. Right-click the icon and choose **Refresh Preview** to retry manually. A page or app that stops drawing in the background, protected video, or a minimized window can still stop supplying frames.
 
 ## Building
 

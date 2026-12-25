@@ -48,6 +48,12 @@ final class Preview {
 
     func setCrop(_ rect: CGRect) { canvas.setCrop(rect) }
     func setTarget(_ target: WindowTarget?) { canvas.setTarget(target) }
+    func reveal() { canvas.reveal() }
+    func watch(_ check:@escaping () -> Bool) { canvas.liveCheck = check }
+    var onReturn: (() -> Void)? {
+        get {canvas.onReturn}
+        set {canvas.onReturn = newValue}
+    }
     func show() {
         let final = panel.frame
         let motion = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -175,7 +181,20 @@ private final class PreviewCanvas: NSView {
         let handle = Handle(frame:NSRect(x:35,y:1,width:30,height:30))
         handle.toolTip = "Drag to move • Double-click to zoom"
         controls.addSubview(handle)
-        setTarget(nil)
+        notice.isBordered = false
+        notice.title = "Show source window ↗"
+        notice.font = .systemFont(ofSize:12,weight:.medium)
+        notice.contentTintColor = .white
+        notice.wantsLayer = true
+        notice.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.90).cgColor
+        notice.layer?.cornerRadius = 13
+        notice.toolTip = "The original window is off this desktop. Click to return to it."
+        notice.frame = CGRect(x:(bounds.width-160)/2,y:9,width:160,height:28)
+        notice.autoresizingMask = [.minXMargin,.maxXMargin,.maxYMargin]
+        notice.target = self
+        notice.action = #selector(reveal)
+        notice.isHidden = true
+        addSubview(notice)
         grips.fillColor = nil
         grips.strokeColor = NSColor.white.cgColor
         grips.shadowColor = NSColor.black.cgColor
@@ -223,7 +242,42 @@ private final class PreviewCanvas: NSView {
     func setTarget(_ value: WindowTarget?) {
         target = WindowTarget.setPoint == nil ? nil : value
     }
+    var onReturn: (() -> Void)?
+    private var monitor: Task<Void,Never>?
+    private let notice = PreviewButton()
+    var liveCheck: (() -> Bool)?
+    private var away = false
+    private var sourceAvailable: Bool {
+        target?.onDesktop == true || liveCheck?() == true
+    }
     private var clicked = false
+    @objc func reveal() {
+        releaseInput()
+        window?.resignKey()
+        target?.reveal()
+    }
+    private func checkDesktop() {
+        guard target != nil else {return}
+        let unavailable = !sourceAvailable
+        guard away != unavailable else {return}
+        away = unavailable
+        notice.isHidden = !away
+        if away {
+            releaseInput()
+            window?.resignKey()
+        } else if target?.onDesktop == true {onReturn?()}
+    }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        monitor?.cancel()
+        guard window != nil else {return}
+        monitor = Task { [weak self] in
+            while !Task.isCancelled && self != nil {
+                if self?.window?.isVisible == true { self?.checkDesktop() }
+                try? await Task.sleep(for:.milliseconds(450))
+            }
+        }
+    }
     override var acceptsFirstResponder:Bool {true}
     func releaseInput() {
         clicked = false
@@ -243,7 +297,7 @@ private final class PreviewCanvas: NSView {
             window?.resignKey()
             return
         }
-        guard clicked, window?.isKeyWindow == true, target?.key(e) == true else {
+        guard clicked, window?.isKeyWindow == true, sourceAvailable, target?.key(e) == true else {
             if e.type == .keyDown {NSSound.beep()}
             return
         }
@@ -280,7 +334,7 @@ private final class PreviewCanvas: NSView {
         return (target,point)
     }
     override func scrollWheel(with event:NSEvent) {
-        guard let (target,point) = destination(event), let wheel = event.cgEvent?.copy() else {return}
+        guard let (target,point) = destination(event), sourceAvailable, let wheel = event.cgEvent?.copy() else {return}
         target.send(wheel,at:point)
     }
     override func mouseDown(with event:NSEvent) {
@@ -289,6 +343,7 @@ private final class PreviewCanvas: NSView {
         if stretch != nil { restoreSize = nil; return }
         if !event.modifierFlags.contains(.option) {
             guard let (target,point) = destination(event) else { NSSound.beep();return }
+            if !sourceAvailable { reveal(); return }
             focusInput()
             target.click(at:point,count:event.clickCount)
             if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
