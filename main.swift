@@ -179,20 +179,12 @@ final class Pinlight: NSObject, NSApplicationDelegate {
         } catch { alert("Couldn’t change Open at Login", error.localizedDescription) }
     }
     @objc private func help() {
-        alert("Pinlight", """
-        Click the menu bar icon and drag a box. Pinlight leaves your window in place. Press Esc to cancel.
+        alert("How to pin an area", """
+        Click Pinlight in the menu bar, then drag a box around what you want to see.
 
-        For Chrome and supported desktop apps, right-click Pinlight → Keep Apps Live Across Desktops. Choose the app and confirm the launch before pinning. Repeat after quitting that app.
+        Drag the preview to move it or a corner to resize. Click the pointer to interact.
 
-        To switch tabs too, Option-click Pinlight with a Chrome or Safari tab open. Draw inside the new window. Leave that tab selected there and use your other tabs in the original window.
-
-        Your preview starts live and view-only. Hover over it and click the pointer at the top to turn on clicks, scrolling and typing. Click it again to keep watching without sending input.
-
-        Drag anywhere to move while watching. When the pointer is green, use the dotted handle to move or double-click it to zoom. Drag a corner to resize. Escape releases the keyboard.
-
-        Keep the source open. If another desktop stops supplying frames, click Show Source Window to return to it. Some apps block background input.
-
-        Your preview stays on this Mac. Pinlight saves no video and captures no audio.
+        Switching desktops? Right-click Pinlight and choose “Keep Apps Live Across Desktops.”
         """)
     }
 
