@@ -48,7 +48,11 @@ final class Preview {
 
     func setCrop(_ rect: CGRect) { canvas.setCrop(rect) }
     func setTarget(_ target: WindowTarget?) { canvas.setTarget(target) }
-    func reveal() { canvas.reveal() }
+    func reveal() { canvas.showOriginal() }
+    var onReveal: (() -> Void)? {
+        get { canvas.onReveal }
+        set { canvas.onReveal = newValue }
+    }
     func watch(_ check:@escaping () -> Bool) { canvas.liveCheck = check }
     var onReturn: (() -> Void)? {
         get {canvas.onReturn}
@@ -251,7 +255,11 @@ private final class PreviewCanvas: NSView {
         target?.onDesktop == true || liveCheck?() == true
     }
     private var clicked = false
+    var onReveal: (() -> Void)?
     @objc func reveal() {
+        if let onReveal { onReveal() } else { showOriginal() }
+    }
+    func showOriginal() {
         releaseInput()
         window?.resignKey()
         target?.reveal()

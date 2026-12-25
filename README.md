@@ -13,6 +13,12 @@ Click the menu bar icon and draw a box inside one app window. Escape cancels the
 
 Pinlight only forwards keys while the preview has focus and the original app reports that the pinned window is its focused window. Some apps ignore background input. Background clicks and window verification use undocumented macOS functions that may change in future releases.
 
+## Switching desktops
+
+When you pin a window on a Mac with one screen and separate Spaces enabled, Pinlight moves the original window to a temporary virtual display. This lets it keep drawing while you switch desktops. Setup takes a few seconds and your screen may shift briefly. A full-screen source leaves full screen while pinned. Close the preview or choose **Show Source Window** to return it. Quitting normally also restores the window and removes the temporary display.
+
+The right-click menu shows **All desktops** when the move worked. **Original desktop** means the window stayed in place. Pinlight uses this fallback for multiple monitors, windows it cannot move, and Macs without the required display APIs. macOS may stop drawing an inactive window in this case. Protected content and apps that block background input can still limit interaction. The virtual display uses undocumented macOS APIs.
+
 ## Keeping a tab live
 
 In Chrome, open the page with at least one other tab in the same window. Option-click Pinlight or right-click it and choose **Pin Browser Tab in New Window**. Draw inside the new window. Pinlight brings the original window back so you can switch tabs there. Keep the separate window open and unminimized. After closing the preview, drag the tab back to rejoin it.
@@ -35,3 +41,4 @@ Run these commands from the repo folder in a Mac desktop session. The tests brie
 - `bash test/cross` sends a click and scroll to a separate test window. Check for both click and wheel messages at (23, 140). This test needs permission to send events.
 - `bash test/browser/run` starts an isolated Chrome profile with local test pages, detaches a tab and verifies that its preview changes color behind another window. This needs Screen Recording and Accessibility.
 - `bash test/input/run` checks clicking, typing and focus release against a covered Chrome text field in an isolated profile.
+- `bash test/display/run` temporarily adds a virtual display, moves a disposable Chrome window to it, verifies a click, and checks restoration. Run on a single display with separate Spaces enabled.
