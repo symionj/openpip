@@ -21,7 +21,9 @@ struct PictureActivity {
     }
 
     mutating func unchanged(_ value: UInt64?, at now: TimeInterval) -> Bool {
-        guard let value else { self = PictureActivity(); return false }
+        // A temporary gap invalidates input, but keep the last fingerprint
+        // so the first genuinely different picture can resume it.
+        guard let value else { observedChange = false; return false }
         if previous != value {
             observedChange = previous != nil
             previous = value
@@ -213,7 +215,7 @@ final class Preview {
 }
 
 private final class InputPanel: NSPanel {
-    override var canBecomeKey: Bool { (contentView as? PreviewCanvas)?.interactive == true }
+    override var canBecomeKey: Bool { (contentView as? PreviewCanvas)?.inputEnabled == true }
     override var canBecomeMain: Bool { false }
     override func resignKey() {
         (contentView as? PreviewCanvas)?.releaseInput()
@@ -275,7 +277,10 @@ private final class PreviewCanvas: NSView {
     private var crop = CGRect(x: 0, y: 0, width: 1, height: 1)
     private let controls = NSView()
     private let interactionButton = PreviewButton()
-    private(set) var interactive = false
+    // The user's choice belongs to this pin. Focus and stream readiness
+    // change independently, and neither should flip the pointer switch.
+    private var interactive = false
+    var inputEnabled: Bool { interactive && interruption == nil }
     private var target: WindowTarget?
     var sourceSize: CGSize? { target?.frame()?.size }
     private var stretch: Stretch?
@@ -411,7 +416,10 @@ private final class PreviewCanvas: NSView {
         return liveCheck?() == true && pictureActivity.recentlyChanged(at: ProcessInfo.processInfo.systemUptime)
     }
     func interrupt(_ message: String?, retry: (() -> Void)?) {
-        disableInteraction()
+        if message != nil {
+            releaseInput()
+            if window?.isKeyWindow == true { window?.resignKey() }
+        }
         interruption = message
         self.retry = retry
         missingChecks = 0
@@ -425,8 +433,18 @@ private final class PreviewCanvas: NSView {
     private var clicked = false
     private var press: (target: WindowTarget, offset: CGPoint, count: Int)?
 
+    private func updateOutline() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer?.borderColor = (interactive ? NSColor.systemTeal : NSColor.white.withAlphaComponent(0.22)).cgColor
+        layer?.borderWidth = interactive ? (clicked ? 2.5 : 1.5) : 1
+        CATransaction.commit()
+    }
+
     private func updateInteractionButton() {
-        let supported = interruption == nil && target != nil && WindowTarget.setPoint != nil
+        updateOutline()
+        // Allow opting out even while waiting for the source to reconnect.
+        let supported = interactive || (interruption == nil && target != nil && WindowTarget.setPoint != nil)
         let tip = interactive ? "Turn interaction off" : "Turn interaction on to click, scroll and type"
         let symbol = interactive ? "cursorarrow.click.2" : "cursorarrow"
         interactionButton.isEnabled = supported
@@ -527,15 +545,22 @@ private final class PreviewCanvas: NSView {
             still = pictureActivity.unchanged(signature, at: ProcessInfo.processInfo.systemUptime)
             unavailable = signature == nil
         } else {
-            pictureActivity = PictureActivity()
+            if here || state == nil { pictureActivity = PictureActivity() }
+            else { _ = pictureActivity.unchanged(nil, at: ProcessInfo.processInfo.systemUptime) }
             still = false
         }
         let returned = here && away
         away = unavailable
         confirming = !here && !away && !still && !pictureActivity.observedChange
-        if !canSendInput(to: state) && (clicked || press != nil || window?.isKeyWindow == true) {
-            releaseInput()
-            window?.resignKey()
+        if !canSendInput(to: state) {
+            // Never send new events to an unverified picture. Keep an existing
+            // text focus through short gaps and still frames. A genuine loss
+            // of focus, Escape or a missing source still releases it.
+            endPress()
+            if (state == nil || !clicked) && (clicked || window?.isKeyWindow == true) {
+                releaseInput()
+                if window?.isKeyWindow == true { window?.resignKey() }
+            }
         }
         updateNotice()
         if returned { onReturn?() }
@@ -551,24 +576,23 @@ private final class PreviewCanvas: NSView {
             }
         }
     }
-    override var acceptsFirstResponder: Bool { interactive }
-    override var needsPanelToBecomeKey: Bool { interactive }
+    override var acceptsFirstResponder: Bool { inputEnabled }
+    override var needsPanelToBecomeKey: Bool { inputEnabled }
     func releaseInput() {
         endPress()
         clicked = false
-        layer?.borderColor = NSColor.white.withAlphaComponent(0.22).cgColor
-        layer?.borderWidth = 1
+        stretch = nil
+        updateOutline()
     }
     private func focusInput() {
-        guard interactive else { return }
+        guard inputEnabled else { return }
         window?.makeKey()
         guard window?.isKeyWindow == true, window?.makeFirstResponder(self) == true else { return }
         clicked = true
-        layer?.borderColor = NSColor.systemTeal.cgColor
-        layer?.borderWidth = 1.5
+        updateOutline()
     }
     private func forward(_ e:NSEvent) {
-        guard interactive, clicked, window?.isKeyWindow == true else { return }
+        guard inputEnabled, clicked, window?.isKeyWindow == true else { return }
         if e.keyCode == 53 {
             releaseInput()
             window?.resignKey()
@@ -582,7 +606,7 @@ private final class PreviewCanvas: NSView {
     override func keyDown(with event:NSEvent) {forward(event)}
     override func keyUp(with event:NSEvent) {forward(event)}
     override func performKeyEquivalent(with event:NSEvent) -> Bool {
-        guard interactive, clicked, window?.isKeyWindow == true,
+        guard inputEnabled, clicked, window?.isKeyWindow == true,
               event.modifierFlags.contains(.command),
               ["a","c","x","v","z"].contains(event.charactersIgnoringModifiers?.lowercased() ?? "") else {return false}
         forward(event)
@@ -605,7 +629,7 @@ private final class PreviewCanvas: NSView {
         }
     }
     private func destination(_ e:NSEvent) -> (target: WindowTarget, point: CGPoint, offset: CGPoint)? {
-        guard interactive, stretch == nil, let window, window.isVisible else { return nil }
+        guard inputEnabled, stretch == nil, let window, window.isVisible else { return nil }
         let local = e.window == nil ? window.convertPoint(fromScreen: e.locationInWindow) : e.locationInWindow
         let p = convert(local, from: nil)
         guard viewport.frame.contains(p), !controls.frame.contains(p),
@@ -629,7 +653,7 @@ private final class PreviewCanvas: NSView {
         guard let w = window else { return }
         stretch = Stretch(w.frame,w.convertPoint(toScreen:event.locationInWindow))
         if stretch != nil { restoreFrame = nil; return }
-        if interactive && !event.modifierFlags.contains(.option) {
+        if inputEnabled && !event.modifierFlags.contains(.option) {
             guard let hit = destination(event) else { checkDesktop(); return }
             focusInput()
             endPress()

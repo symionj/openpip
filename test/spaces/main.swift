@@ -152,6 +152,12 @@ func test() async -> Int32 {
                                windowNumber: window.windowNumber, context: nil, eventNumber: 0,
                                clickCount: 1, pressure: 1)!
         }
+        let outline = canvas.layer?.borderColor
+        if interaction {
+            canvas.mouseDown(with: mouse(.leftMouseDown))
+            canvas.mouseUp(with: mouse(.leftMouseUp))
+            guard window.isKeyWindow, canvas.layer?.borderWidth == 2.5 else { throw Failure.staleInput }
+        }
         canvas.mouseEntered(with: mouse(.mouseMoved))
         panel.setCrop(moving.offsetBy(dx: 0.64, dy: 0))
         await wait(4.2)
@@ -161,7 +167,12 @@ func test() async -> Int32 {
             throw Failure.staleInput
         }
         if interaction {
-            guard toggle.state == .on else { throw Failure.staleInput }
+            guard toggle.state == .on, window.isKeyWindow, canvas.layer?.borderColor == outline else {
+                print("Focus or selection lost during pause")
+                throw Failure.staleInput
+            }
+            print("PASS focused selection stays on during a still image")
+            window.resignKey()
             canvas.mouseDown(with: mouse(.leftMouseDown))
             canvas.mouseUp(with: mouse(.leftMouseUp))
             guard !window.isKeyWindow else { throw Failure.staleInput }

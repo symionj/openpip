@@ -138,6 +138,11 @@ func checkActivity() {
     check(!tracker.recentlyChanged(at: 11.2), "Off-desktop input expires between monitor ticks")
     check(!tracker.unchanged(nil, at: 20), "No guess for an unsupported buffer")
     check(!tracker.recentlyChanged(at: 20), "Missing picture blocks input")
+    _ = tracker.unchanged(2, at: 20.1)
+    check(!tracker.recentlyChanged(at: 20.1), "Repeating the old picture cannot resume input")
+    _ = tracker.unchanged(nil, at: 21)
+    _ = tracker.unchanged(3, at: 21.2)
+    check(tracker.recentlyChanged(at: 21.2), "First fresh picture restores input after a gap")
     for format in [kCVPixelFormatType_32BGRA, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
                    kCVPixelFormatType_420YpCbCr8BiPlanarFullRange] {
         var storage: CVPixelBuffer?
@@ -176,7 +181,7 @@ MainActor.assumeIsolated {
     Task { @MainActor in
         checkLayout()
         checkActivity()
-        checkShortcut()
+        if !CommandLine.arguments.contains("--skip-shortcut") { checkShortcut() }
         guard let s = NSScreen.main else { exit(1) }
         let picker = Picker()
         var canceled = false
@@ -231,8 +236,15 @@ MainActor.assumeIsolated {
             @MainActor func verify(_ channel: Int, _ label: String) async throws {
                 for attempt in 0..<10 {
                     try await Task.sleep(for: .milliseconds(120))
-                    let pic = try await SCScreenshotManager.captureImage(
-                        contentFilter: SCContentFilter(desktopIndependentWindow: sw), configuration: conf)
+                    let pic: CGImage
+                    do {
+                        pic = try await SCScreenshotManager.captureImage(
+                            contentFilter: SCContentFilter(desktopIndependentWindow: sw), configuration: conf)
+                    } catch let error as NSError where attempt < 3 && error.domain == SCStreamError.errorDomain &&
+                        error.code == SCStreamError.Code.internalError.rawValue {
+                        print("Retrying temporary test screenshot failure", error.code)
+                        continue
+                    }
                     let image = NSBitmapImageRep(cgImage: pic)
                     let good = [(20, 180), (160, 240), (295, 380)].allSatisfy { x, y in
                         let color = image.colorAt(x: x, y: y)!.usingColorSpace(.sRGB)!
@@ -297,13 +309,15 @@ MainActor.assumeIsolated {
             func interruption(_ code: SCStreamError.Code) -> NSError {
                 NSError(domain: SCStreamError.errorDomain, code: code.rawValue)
             }
-            @MainActor func checkReconnect(_ channel: Int, _ label: String) async throws {
+            let useInput = AXIsProcessTrusted()
+            @MainActor func checkReconnect(_ channel: Int, _ label: String, enabled: Bool) async throws {
                 for _ in 0..<70 {
                     if toggle.isEnabled && notice.isHidden && session.feed?.receivingFrames == true { break }
                     try await Task.sleep(for: .milliseconds(50))
                 }
-                check(toggle.state == .off && toggle.isEnabled && notice.isHidden && pv.isVisible,
-                      "Reconnect returns to view-only")
+                check(toggle.state == (enabled ? .on : .off) && toggle.isEnabled && notice.isHidden && pv.isVisible &&
+                      !pv.isKeyWindow && pv.canBecomeKey == enabled,
+                      "Reconnect respects the pointer choice without stealing focus")
                 try await verify(channel, label)
             }
             if AXIsProcessTrusted() {
@@ -334,18 +348,19 @@ MainActor.assumeIsolated {
             }
             let initialFeed = session.feed
             session.interrupted(interruption(.internalError))
-            check(pv.isVisible && !toggle.isEnabled && toggle.state == .off && !pv.canBecomeKey &&
+            check(pv.isVisible && toggle.isEnabled == useInput && toggle.state == (useInput ? .on : .off) && !pv.canBecomeKey &&
                   !notice.isHidden && !notice.isEnabled && initialFeed?.receivingFrames == false,
                   "Stream loss keeps panel and disables interaction")
             corner.layer?.backgroundColor = NSColor.red.cgColor
-            try await checkReconnect(0, "Automatic recovery from simulated stream loss")
+            try await checkReconnect(0, "Automatic recovery preserves interaction", enabled: useInput)
             check(session.feed !== initialFeed, "Replacement stream installed")
             session.interrupted(interruption(.internalError))
-            check(!notice.isHidden && notice.isEnabled && notice.title.contains("Retry") && !toggle.isEnabled,
+            check(!notice.isHidden && notice.isEnabled && notice.title.contains("Retry") && !pv.canBecomeKey,
                   "Rapid errors require manual retry")
+            if useInput { toggle.performClick(nil) }
             notice.performClick(nil)
             corner.layer?.backgroundColor = NSColor.blue.cgColor
-            try await checkReconnect(2, "Manual retry after a second error")
+            try await checkReconnect(2, "Manual retry respects opt-out during interruption", enabled: false)
             var userStopped = false
             session.onUserStop = { userStopped = true }
             session.interrupted(interruption(.userStopped))

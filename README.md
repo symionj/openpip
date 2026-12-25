@@ -9,7 +9,7 @@ Press **⌘⇧4** or click the menu bar icon. Draw a box inside one app window. 
 Pinlight uses the Mac screenshot shortcut while it’s running. Right-click the icon and uncheck **Use ⌘⇧4 for Pinlight** to give the shortcut back. Pinlight remembers your choice and leaves your Mac’s keyboard settings alone. If another app owns the shortcut, use the menu bar icon or free the shortcut and try again.
 
 - Each new preview starts **live and view-only**. Drag anywhere to move it, or double-click to zoom and restore.
-- Hover over the preview and click the **pointer** at the top to interact. When it turns green, you can click, drag, scroll, and click a text field to type. A teal border shows keyboard focus. Escape or clicking away releases the keyboard.
+- Hover over the preview and click the **pointer** at the top to interact. When it turns green, you can click, drag, scroll, and click a text field to type. The blue outline stays on while interaction is selected. A thicker outline means you can type. Escape or clicking elsewhere releases the keyboard and keeps interaction on.
 - Click the pointer again to stop sending input. The picture keeps updating either way.
 - While interacting, drag the dotted handle or Option-drag anywhere to move the preview. Double-click the handle to zoom and restore.
 - Drag an edge or corner to resize. Hover for close and reselect buttons.
@@ -34,7 +34,7 @@ On another desktop, Pinlight waits for the selected area to change before sendin
 
 When the source stops supplying frames, Pinlight shows **Waiting** and requests another picture from the same window. Right-click the menu bar icon and choose **Refresh Preview** to try again.
 
-If the connection drops, Pinlight turns interaction off. It retries once after a temporary error. Click **Retry** if needed, or **Reselect** if the window closed. After a reconnect, click the pointer to interact again. Stopping capture yourself ends the preview.
+If the connection drops, Pinlight pauses input and remembers your pointer setting. It retries once after a temporary error. Click **Retry** if needed, or **Reselect** if the window closed. After reconnecting, click a text field to type again. You can switch the pointer off even while reconnecting. Stopping capture yourself ends the preview.
 
 ## Switching tabs
 
@@ -52,7 +52,7 @@ Screen Recording permission is required for live previews. Accessibility is requ
 
 Run these commands from the repo folder in a Mac desktop session. The tests briefly display their own windows.
 
-- `bash test/run` temporarily registers ⌘⇧4 and sends a shortcut event to the test app. Turn the shortcut off in any other running copy first. It checks resizing, zoom, pointer alignment, interrupted drags, dropped connections, closed windows and recovery.
+- `bash test/run` temporarily registers ⌘⇧4 and sends a shortcut event to the test app. Use `bash test/run --skip-shortcut` if another running copy already uses the shortcut. It checks resizing, zoom, pointer alignment, interrupted drags, dropped connections, closed windows and recovery.
 - `bash test/cross` sends a click and scroll to a separate test window. Check for both click and wheel messages at (23, 140). This test needs permission to send events.
 - `bash test/browser/run` starts an isolated Chrome profile with local test pages, detaches a tab and verifies that its preview changes color behind another window. This needs Screen Recording and Accessibility.
 - `bash test/spaces/run` starts a separate Chrome profile with the same launch option as the menu, enters a full-screen Space and checks that the source is off the current desktop. It compares the video buffer with the visible preview. It also checks a still selection on a moving page, recovery, the source window and the display layout. Leave the test in front until it returns. This needs Screen Recording.

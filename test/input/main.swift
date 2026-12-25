@@ -33,6 +33,14 @@ Task { @MainActor in
         exit(1)
     }
     let target = WindowTarget(id: id, pid: pid)
+    guard let browser = NSRunningApplication(processIdentifier: pid) else { exit(1) }
+    if !target.onDesktop {
+        _ = browser.activate(options: [])
+        for _ in 0..<30 {
+            if target.onDesktop { break }
+            await wait(0.1)
+        }
+    }
     let f = target.frame()!
     let cover = NSWindow(contentRect: CGRect(x: f.minX, y: CGDisplayBounds(CGMainDisplayID()).height - f.maxY,
                                             width: f.width, height: f.height),
@@ -88,7 +96,6 @@ Task { @MainActor in
         print("FAIL expected", label, x, y, "received", title())
         exit(3)
     }
-    guard let browser = NSRunningApplication(processIdentifier: pid) else { exit(1) }
     if !browser.isActive {
         _ = browser.activate(options: [])
         await wait(0.35)
@@ -101,7 +108,9 @@ Task { @MainActor in
     await wait(0.25)
     check(!panel.canBecomeKey && button.state == .off && title() == offTitle, "View-only ignores hover and wheel")
     button.performClick(nil)
-    check(panel.canBecomeKey && button.state == .on, "Toggle on")
+    let selectedColor = canvas.layer?.borderColor
+    check(panel.canBecomeKey && button.state == .on && canvas.layer?.borderWidth == 1.5,
+          "Toggle on immediately highlights preview")
     check(browser.isActive, "Turning on interaction preserves app focus")
     canvas.mouseMoved(with: pointer(.mouseMoved, start))
     await verify("Hover", start)
@@ -132,11 +141,16 @@ Task { @MainActor in
     panel.sendEvent(pointer(.leftMouseUp, point))
     await verify("Click", point)
     check(panel.isKeyWindow && panel.firstResponder === canvas && target.focused(), "Keyboard focused on clicked window")
+    check(canvas.layer?.borderWidth == 2.5, "Focused border is stronger")
+    await wait(3.6)
+    check(button.state == .on && panel.isKeyWindow && canvas.layer?.borderColor == selectedColor,
+          "Idle field keeps focus and outline")
     typeKey("a", 0)
     await wait(0.3)
     check(title() == "Pinlight Typed a", "Typing reaches the test field")
     button.performClick(nil)
-    check(!panel.canBecomeKey && !panel.isKeyWindow && button.state == .off, "Toggle off releases keyboard")
+    check(!panel.canBecomeKey && !panel.isKeyWindow && button.state == .off &&
+          canvas.layer?.borderColor != selectedColor, "Toggle off releases keyboard and clears outline")
     canvas.mouseMoved(with: pointer(.mouseMoved, start))
     wheel(start)
     typeKey("b", 11)
@@ -148,7 +162,12 @@ Task { @MainActor in
     await verify("Click", start)
     typeKey("\u{1b}", 53)
     await wait(0.15)
-    check(!panel.isKeyWindow && button.state == .on, "Escape releases typing without changing the toggle")
+    check(!panel.isKeyWindow && button.state == .on && canvas.layer?.borderColor == selectedColor &&
+          canvas.layer?.borderWidth == 1.5, "Escape releases typing but keeps the selected outline")
+    let beforeEscape = title()
+    typeKey("b", 11)
+    await wait(0.2)
+    check(title() == beforeEscape, "Escape blocks subsequent typing")
     pin.close()
     exit(0)
 }
