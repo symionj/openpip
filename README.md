@@ -4,14 +4,14 @@ Pinlight is a Mac menu bar app that keeps part of a window live above your other
 
 ## Using Pinlight
 
-Click the menu bar icon and drag a box. Press Escape to cancel. Select inside one window to follow it when another app covers it. A selection across windows follows a fixed screen area.
+Click the menu bar icon and draw a box inside one app window. Escape cancels the selection. The preview stays live and interactive by default.
 
-- Drag the preview to move it. Drag an edge or corner to resize, or double-click to zoom and restore.
-- Hover to pause, close, select again, or turn on pointer control.
-- A teal border means clicks and scrolling go to the source window. Hold Option while dragging to move the preview in this mode.
-- Right-click the menu bar icon to change icons, choose capture settings, or enable Open at Login.
+- Click or scroll directly. Click a text field to type. A teal border shows keyboard focus. Escape or clicking away releases it.
+- Drag the dotted handle or Option-drag anywhere to move the preview. Double-click the handle to zoom and restore.
+- Drag an edge or corner to resize. Hover for close and reselect buttons.
+- Right-click the menu bar icon to change icons, refresh, or enable Open at Login.
 
-Pointer control works with single-window previews. Some apps ignore background input. Typing is not supported. Background clicks use an undocumented macOS function that may change in future releases.
+Pinlight only forwards keys while the preview has focus and the original app reports that the pinned window is its focused window. Some apps ignore background input. Background clicks and window verification use undocumented macOS functions that may change in future releases.
 
 ## Keeping a tab live
 
@@ -25,7 +25,7 @@ Pinlight refreshes stalled previews when you switch apps or desktops. Right-clic
 
 Use an Apple silicon Mac with macOS 15 or later and Xcode Command Line Tools. Run `./build.sh` from this folder to create and verify `Pinlight.app`. The build leaves any installed copy untouched.
 
-Screen Recording permission is required for live previews. Accessibility is optional and enables pointer control. Local builds use ad hoc signing. After replacing the installed app, you may need to remove the old permission entries and add the new copy in System Settings → Privacy & Security.
+Screen Recording permission is required for live previews. Accessibility is required to interact with the source. Local builds use ad hoc signing. After replacing the installed app, you may need to remove the old permission entries and add the new copy in System Settings → Privacy & Security.
 
 ## Testing
 
@@ -34,3 +34,4 @@ Run these commands from the repo folder in a Mac desktop session. The tests brie
 - `bash test/run` checks resizing, cropping, live rendering, pause and resume.
 - `bash test/cross` sends a click and scroll to a separate test window. Check for both click and wheel messages at (23, 140). This test needs permission to send events.
 - `bash test/browser/run` starts an isolated Chrome profile with local test pages, detaches a tab and verifies that its preview changes color behind another window. This needs Screen Recording and Accessibility.
+- `bash test/input/run` checks clicking, typing and focus release against a covered Chrome text field in an isolated profile.

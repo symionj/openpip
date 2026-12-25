@@ -1,0 +1,10 @@
+set -eu
+dir=$(mktemp -d "${TMPDIR:-/tmp}/pinlight-input.XXXXXX")
+swiftc -target arm64-apple-macos15.0 test/input/main.swift Interaction.swift Preview.swift -o "$dir/check"
+cd "$dir"
+echo '<title>Ready</title><input style="position:fixed;inset:0;width:100%;height:100%" onclick="document.title=\x27Clicked\x27" oninput="document.title=this.value">' | sed "s/\\\\x27/'/g" > page.html
+"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --user-data-dir="$PWD/profile" --no-first-run --no-default-browser-check --disable-background-networking "file://$PWD/page.html" >test.log 2>&1 &
+pid=$!
+trap 'kill -TERM "$pid" || true' EXIT
+sleep 2
+./check "$pid"

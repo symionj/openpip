@@ -9,8 +9,6 @@ final class Pinlight: NSObject, NSApplicationDelegate {
     private var preview: Preview?
     private var feed: Feed?
     private var label = ""
-    private var fixed = false
-    private var paused = false
     private var generation = 0
     private var detaching = false
 
@@ -62,7 +60,6 @@ final class Pinlight: NSObject, NSApplicationDelegate {
         else { selectArea() }
     }
     @objc private func workspaceChanged() {
-        guard !paused else {return}
         feed?.refresh()
     }
     @objc private func refreshPreview() { feed?.refresh(force:true) }
@@ -81,12 +78,10 @@ final class Pinlight: NSObject, NSApplicationDelegate {
         add("Pin Browser Tab in New Window…", #selector(pinTab))
         menu.items.last?.toolTip = "Option-click Pinlight with a Chrome or Safari tab open. Moves the tab to its own window."
         if feed != nil {
-            add(paused ? "Resume Preview" : "Pause Preview", #selector(togglePause))
-            if !paused { add("Refresh Preview", #selector(refreshPreview)) }
+            add("Refresh Preview", #selector(refreshPreview))
             add("Close Preview", #selector(stop))
         }
         menu.addItem(.separator())
-        add("Follow Source Window", #selector(toggleMode), !fixed)
         let icons = NSMenu()
         for name in styles {
             let item = icons.addItem(withTitle:name, action:#selector(choose(_:)), keyEquivalent:"")
@@ -104,7 +99,6 @@ final class Pinlight: NSObject, NSApplicationDelegate {
         }
     }
 
-    @objc private func toggleMode() { fixed.toggle() }
     @objc private func quit() { NSApp.terminate(nil) }
     @objc private func login() {
         do {
@@ -122,11 +116,11 @@ final class Pinlight: NSObject, NSApplicationDelegate {
 
         To keep a page live, Option-click Pinlight with a Chrome or Safari tab open. Draw inside the new window. Leave that window open and use your other tabs in the original window.
 
-        Drag to move. Pull an edge or corner to resize. Double-click to enlarge or restore.
+        Click inside your preview to interact, then type in the field you clicked. Scroll normally. Escape releases keyboard focus.
 
-        For one window, click the pointer button to control it. Click or scroll inside the preview. Hold Option and drag to move it. Some apps ignore background input. Turn control off to go back to viewing.
+        Drag the dotted handle or Option-drag anywhere to move. Double-click the handle to zoom. Drag a corner or edge to resize.
 
-        With Follow Source Window on, select inside one window to keep watching it behind other apps. Leave that window open. Turn this off before selecting to watch a fixed spot on the screen.
+        Draw inside one window. Leave the original window open and unminimized. Some apps block background input.
 
         Your preview stays on this Mac. Pinlight saves no video and captures no audio.
         """)
@@ -185,7 +179,7 @@ final class Pinlight: NSObject, NSApplicationDelegate {
             guard let screen else { self.preview?.show(); return }
             self.stop()
             let token = self.generation
-            let region = Region(screen:screen, box:box, fixed:tab == nil && self.fixed)
+            let region = Region(screen:screen, box:box, fixed:false)
             Task { await self.open(region, token, tab) }
         }
     }
@@ -197,9 +191,12 @@ final class Pinlight: NSObject, NSApplicationDelegate {
             if let tab, target?.id != tab.window || target?.pid != tab.pid {
                 throw BrowserTab.Problem.selection
             }
+            guard target != nil else {
+                alert("Select inside one window", "Draw a box within a single app window so Pinlight knows where to send your clicks and typing.")
+                return
+            }
             let panel = Preview(screen:region.screen, selection:region.box,
                 onClose:{ [weak self] in self?.stop() },
-                onPause:{ [weak self] value in self?.pause(value) },
                 onReselect:{ [weak self] in self?.selectArea() })
             panel.setCrop(crop)
             panel.setTarget(target)
@@ -222,13 +219,6 @@ final class Pinlight: NSObject, NSApplicationDelegate {
             alert("Couldn’t start the preview", error.localizedDescription, settings: !CGPreflightScreenCaptureAccess())
         }
     }
-    private func pause(_ value: Bool) {
-        paused = value
-        feed?.pause(value)
-        preview?.setPaused(value)
-        if !value { feed?.refresh() }
-    }
-    @objc private func togglePause() { pause(!paused) }
     @objc private func stop() {
         generation += 1
         preview?.dismiss()
@@ -236,7 +226,6 @@ final class Pinlight: NSObject, NSApplicationDelegate {
         feed?.stop()
         feed = nil
         label = ""
-        paused = false
         refresh()
     }
     func applicationWillTerminate(_ notification: Notification) { stop() }

@@ -8,7 +8,7 @@ final class Preview {
     var video: AVSampleBufferDisplayLayer { canvas.video }
 
     init(screen: NSScreen, selection: CGRect, onClose: @escaping () -> Void,
-         onPause: @escaping (Bool) -> Void, onReselect: @escaping () -> Void) {
+         onReselect: @escaping () -> Void) {
         let area = screen.visibleFrame.insetBy(dx: 20, dy: 20)
         let ratio = min(6, max(0.35, selection.width / max(selection.height, 1)))
         let minWidth = max(178, 84 * ratio)
@@ -25,13 +25,12 @@ final class Preview {
             return intersection.width * intersection.height
         }
         let origin = corners.min { overlap($0) < overlap($1) } ?? area.origin
-        panel = NSPanel(contentRect: NSRect(origin: origin, size: size),
+        panel = InputPanel(contentRect: NSRect(origin: origin, size: size),
                         styleMask: [.borderless, .nonactivatingPanel],
                         backing: .buffered, defer: false)
         canvas = PreviewCanvas(frame: NSRect(origin: .zero, size: size))
         canvas.sourceRatio = selection.width / max(selection.height, 1)
         canvas.onClose = onClose
-        canvas.onPause = onPause
         canvas.onReselect = onReselect
         panel.title = "Live Preview"
         panel.backgroundColor = .clear
@@ -77,7 +76,29 @@ final class Preview {
         } completionHandler: { window.orderOut(nil) }
     }
     func hide() { panel.orderOut(nil) }
-    func setPaused(_ paused: Bool) { canvas.setPaused(paused) }
+}
+
+private final class InputPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+    override func resignKey() {
+        (contentView as? PreviewCanvas)?.releaseInput()
+        super.resignKey()
+    }
+}
+
+private final class Handle: NSView {
+    override func acceptsFirstMouse(for event:NSEvent?) -> Bool {true}
+    override func resetCursorRects() {addCursorRect(bounds,cursor:.openHand)}
+    override func mouseDown(with event:NSEvent) {
+        (window?.contentView as? PreviewCanvas)?.moveOrZoom(event)
+    }
+    override func draw(_ dirtyRect:NSRect) {
+        NSColor.white.withAlphaComponent(0.8).setFill()
+        for x in [10.0,15,20] {for y in [12.0,17] {
+            NSBezierPath(ovalIn:CGRect(x:x-1,y:y-1,width:2.5,height:2.5)).fill()
+        }}
+    }
 }
 
 private final class PreviewButton: NSButton {
@@ -104,20 +125,15 @@ private final class PreviewButton: NSButton {
 private final class PreviewCanvas: NSView {
     let video = AVSampleBufferDisplayLayer()
     var onClose: (() -> Void)?
-    var onPause: ((Bool) -> Void)?
     var onReselect: (() -> Void)?
     var sourceRatio: CGFloat = 1 { didSet { layoutVideo() } }
     private let viewport = CALayer()
     private var crop = CGRect(x: 0, y: 0, width: 1, height: 1)
-    private var paused = false
     private let controls = NSView()
-    private let pointer = PreviewButton()
     private var target: WindowTarget?
-    private var interactive = false
     private var stretch: Stretch?
     private var restoreSize: CGSize?
     private let grips = CAShapeLayer()
-    private let pauseButton = PreviewButton()
     private var hover: NSTrackingArea?
 
     override init(frame: NSRect) {
@@ -134,7 +150,7 @@ private final class PreviewCanvas: NSView {
         viewport.masksToBounds = true
         layer?.addSublayer(viewport)
         viewport.addSublayer(video)
-        controls.frame = NSRect(x: 22, y: bounds.height - 42, width: 132, height: 32)
+        controls.frame = NSRect(x: 22, y: bounds.height - 42, width: 100, height: 32)
         controls.autoresizingMask = [.minYMargin, .maxXMargin]
         controls.wantsLayer = true
         controls.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.72).cgColor
@@ -156,8 +172,9 @@ private final class PreviewCanvas: NSView {
             controls.addSubview(button)
         }
         configure(PreviewButton(), 3, "xmark", "Close preview", #selector(closePreview))
-        configure(pauseButton, 35, "pause.fill", "Pause preview", #selector(togglePause))
-        configure(pointer, 99, "cursorarrow", "Control the source window", #selector(togglePointer))
+        let handle = Handle(frame:NSRect(x:35,y:1,width:30,height:30))
+        handle.toolTip = "Drag to move • Double-click to zoom"
+        controls.addSubview(handle)
         setTarget(nil)
         grips.fillColor = nil
         grips.strokeColor = NSColor.white.cgColor
@@ -205,29 +222,43 @@ private final class PreviewCanvas: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     func setTarget(_ value: WindowTarget?) {
         target = WindowTarget.setPoint == nil ? nil : value
-        pointer.isEnabled = target != nil
-        pointer.toolTip = target == nil ? "Select inside a single window to control it" : "Control the source window"
     }
-    private func setControl(_ value: Bool) {
-        interactive = value
-        pointer.contentTintColor = value ? .systemTeal : .white
-        pointer.image = NSImage(systemSymbolName:value ? "cursorarrow.click.2" : "cursorarrow",accessibilityDescription:value ? "Stop controlling" : "Control source")
-        pointer.toolTip = value ? "Stop controlling • Option-drag to move" : "Control the source window"
-        layer?.borderColor = value ? NSColor.systemTeal.cgColor : NSColor.white.withAlphaComponent(0.22).cgColor
-        layer?.borderWidth = value ? 2 : 1
-        window?.invalidateCursorRects(for:self)
+    private var clicked = false
+    override var acceptsFirstResponder:Bool {true}
+    func releaseInput() {
+        clicked = false
+        layer?.borderColor = NSColor.white.withAlphaComponent(0.22).cgColor
+        layer?.borderWidth = 1
     }
-    @objc private func togglePointer() {
-        guard !paused, target != nil else { return }
-        if !interactive && !AXIsProcessTrusted() {
-            let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String:true] as CFDictionary
-            _ = AXIsProcessTrustedWithOptions(options)
+    private func focusInput() {
+        window?.makeKey()
+        window?.makeFirstResponder(self)
+        clicked = true
+        layer?.borderColor = NSColor.systemTeal.cgColor
+        layer?.borderWidth = 1.5
+    }
+    private func forward(_ e:NSEvent) {
+        if e.keyCode == 53 {
+            releaseInput()
+            window?.resignKey()
             return
         }
-        setControl(!interactive)
+        guard clicked, window?.isKeyWindow == true, target?.key(e) == true else {
+            if e.type == .keyDown {NSSound.beep()}
+            return
+        }
+    }
+    override func keyDown(with event:NSEvent) {forward(event)}
+    override func keyUp(with event:NSEvent) {forward(event)}
+    override func performKeyEquivalent(with event:NSEvent) -> Bool {
+        guard clicked, window?.isKeyWindow == true,
+              event.modifierFlags.contains(.command),
+              ["a","c","x","v","z"].contains(event.charactersIgnoringModifiers?.lowercased() ?? "") else {return false}
+        forward(event)
+        return true
     }
     override func resetCursorRects() {
-        addCursorRect(bounds,cursor:interactive ? .arrow : .openHand)
+        addCursorRect(bounds,cursor:.arrow)
         for x in [CGFloat(0),bounds.width-7] {
             addCursorRect(CGRect(x:x,y:0,width:7,height:bounds.height),cursor:.resizeLeftRight)
         }
@@ -243,7 +274,7 @@ private final class PreviewCanvas: NSView {
     }
     private func destination(_ e:NSEvent) -> (WindowTarget,CGPoint)? {
         let p = convert(e.locationInWindow,from:nil)
-        guard interactive, !paused, viewport.frame.contains(p), let target,
+        guard viewport.frame.contains(p), let target,
               let frame = target.frame(), AXIsProcessTrusted(),
               let point = WindowTarget.mapped(p,video:video.frame.offsetBy(dx:viewport.frame.minX,dy:viewport.frame.minY),window:frame) else {return nil}
         return (target,point)
@@ -256,8 +287,9 @@ private final class PreviewCanvas: NSView {
         guard let w = window else { return }
         stretch = Stretch(w.frame,w.convertPoint(toScreen:event.locationInWindow))
         if stretch != nil { restoreSize = nil; return }
-        if interactive && !event.modifierFlags.contains(.option) {
+        if !event.modifierFlags.contains(.option) {
             guard let (target,point) = destination(event) else { NSSound.beep();return }
+            focusInput()
             target.click(at:point,count:event.clickCount)
             if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
                 let ring = CAShapeLayer()
@@ -279,6 +311,10 @@ private final class PreviewCanvas: NSView {
             }
             return
         }
+        moveOrZoom(event)
+    }
+    func moveOrZoom(_ event:NSEvent) {
+        guard let w = window else {return}
         if event.clickCount == 2, let area = w.screen?.visibleFrame.insetBy(dx:10,dy:10) {
             let old = w.frame
             let factor = min(1.65,area.width/old.width,area.height/old.height)
@@ -314,28 +350,16 @@ private final class PreviewCanvas: NSView {
         NSAnimationContext.runAnimationGroup { context in
             context.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.16
             context.timingFunction = CAMediaTimingFunction(name:.easeOut)
-            controls.animator().setFrameOrigin(CGPoint(x:22,y:bounds.height - (visible || paused ? 42 : 37)))
+            controls.animator().setFrameOrigin(CGPoint(x:22,y:bounds.height - (visible ? 42 : 37)))
             CATransaction.begin()
             CATransaction.setAnimationDuration(context.duration)
             grips.opacity = visible || stretch != nil ? 0.95 : 0
             CATransaction.commit()
-            controls.animator().alphaValue = visible || paused ? 1 : 0
+            controls.animator().alphaValue = visible ? 1 : 0
         }
     }
     override func mouseEntered(with event: NSEvent) { fade(true) }
     override func mouseExited(with event: NSEvent) { fade(false) }
     @objc private func closePreview() { onClose?() }
     @objc private func reselect() { onReselect?() }
-    func setPaused(_ value: Bool) {
-        if value && interactive { setControl(false) }
-        paused = value
-        pointer.isEnabled = !value && target != nil
-        let title = value ? "Resume preview" : "Pause preview"
-        pauseButton.image = NSImage(systemSymbolName: value ? "play.fill" : "pause.fill", accessibilityDescription: title)
-        pauseButton.toolTip = title
-        fade(window.map { bounds.contains(convert($0.mouseLocationOutsideOfEventStream, from: nil)) } ?? false)
-    }
-    @objc private func togglePause() {
-        onPause?(!paused)
-    }
 }

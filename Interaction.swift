@@ -86,3 +86,35 @@ struct Stretch {
                       y:start.minY+(start.height-h)*(1-y)/2,width:w,height:h)
     }
 }
+
+extension WindowTarget {
+    // Never post keys to a process whose focused window differs from the one pinned.
+    typealias WindowIDForElement = @convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError
+    static let getID: WindowIDForElement? = {
+        guard let symbol = dlsym(dlopen(nil,RTLD_NOW),"_AXUIElementGetWindow") else {return nil}
+        return unsafeBitCast(symbol,to:WindowIDForElement.self)
+    }()
+    func focused() -> Bool {
+        guard AXIsProcessTrusted(), let getID = Self.getID, frame() != nil else {return false}
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app,0.15)
+        var result: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app,kAXFocusedWindowAttribute as CFString,&result) == .success,
+              let result, CFGetTypeID(result) == AXUIElementGetTypeID() else {return false}
+        var current: CGWindowID = 0
+        return getID(result as! AXUIElement,&current) == .success && current == id
+    }
+    func key(_ event:NSEvent) -> Bool {
+        guard event.type == .keyDown || event.type == .keyUp, focused(),
+              let key = CGEvent(keyboardEventSource:nil,virtualKey:event.keyCode,keyDown:event.type == .keyDown) else {return false}
+        key.flags = CGEventFlags(rawValue:UInt64(event.modifierFlags.rawValue))
+        if event.modifierFlags.intersection([.command,.control,.function]).isEmpty,
+           let chars = event.characters, !chars.isEmpty {
+            let units = Array(chars.utf16)
+            key.keyboardSetUnicodeString(stringLength:units.count,unicodeString:units)
+        }
+        key.setIntegerValueField(.keyboardEventAutorepeat,value:event.isARepeat ? 1 : 0)
+        key.postToPid(pid)
+        return true
+    }
+}
