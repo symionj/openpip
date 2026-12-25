@@ -1,0 +1,74 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pinlight Aim</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0b1018;color:#f2f6ff;font:16px system-ui;user-select:none}
+body,main{height:100dvh}main{display:grid;grid-template-rows:auto 1fr auto}
+header,footer{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:16px 3%;flex-wrap:wrap}
+strong{font-size:21px;letter-spacing:-.6px}strong b{color:#56e4ff}
+button{background:#223147;color:white;border:none;padding:9px 16px;border-radius:9px;font:inherit;cursor:pointer}
+#field{position:relative;cursor:crosshair;overflow:hidden;border-block:1px solid #263646;background:radial-gradient(#25344b 1px,transparent 1.3px) center/24px 24px,#101925}
+#target,.shot{position:absolute;transform:translate(-50%,-50%);border-radius:50%;pointer-events:none}
+#target{width:44px;height:44px;background:#00ff80;box-shadow:0 0 0 6px #0b1826,0 0 0 7px #81a0b8;display:grid;place-items:center}
+#target:after{content:'';width:6px;height:6px;background:#07131e;border-radius:50%}
+.shot{width:12px;height:12px;border:2px solid white;background:#ff5776;box-shadow:0 0 0 2px #101925}
+.hit{background:#42bbff}
+#score,footer{font-variant-numeric:tabular-nums;color:#bfd2eb}
+#report{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);padding:24px;background:#101925ee;border:1px solid #475972;border-radius:16px;text-align:center;line-height:1.8;width:min(90%,440px)}
+#report button{margin-top:15px;background:#56e4ff;color:#101925;font-weight:650}
+[hidden]{display:none!important}
+@media(max-width:640px){header,footer{font-size:13px;padding:8px;gap:6px}strong{font-size:16px}#score{order:3;width:100%}}
+</style>
+<main>
+<header><strong><b>◎</b> Pinlight Aim</strong><span id="score"></span><button id="reset">Restart</button></header>
+<div id="field"><div id="target"></div><div id="report" hidden></div></div>
+<footer><span id="last"></span><span>Blue = hit &nbsp; Pink = miss</span></footer>
+</main>
+<script>
+const $=id=>document.getElementById(id)
+const field=$('field'), target=$('target'), report=$('report')
+const route=[[.5,.5],[.9,.15],[.1,.85],[.5,.15],[.9,.85],[.1,.5],[.9,.5],[.1,.15],[.5,.85]]
+let shots=[]
+function place(){
+  const n=shots.length, hits=shots.filter(s=>s.hit).length
+  const mean=k=>shots.reduce((sum,s)=>sum+s[k],0)/Math.max(n,1)
+  $('score').textContent=hits+' hits / '+n+' shots   ·   '+(9-n)+' left   ·   Avg. distance '+mean('r').toFixed(1)+' px'
+  document.title='Pinlight Aim '+n+' '+(n?shots[n-1].r.toFixed(2):'0')
+  target.hidden=n===route.length
+  if(target.hidden){
+    report.hidden=false
+    report.innerHTML='<strong>'+hits+' of 9 targets hit</strong><br>Average distance from center '+mean('r').toFixed(1)+' px<br>Average offset '+direction(mean('x'),mean('y'))+'<br><button>Play again</button>'
+    report.querySelector('button').onclick=reset
+  }else{
+    target.style.left=route[n][0]*100+'%'
+    target.style.top=route[n][1]*100+'%'
+  }
+}
+function direction(x,y){
+  return Math.abs(x).toFixed(1)+' px '+(x<0?'left':'right')+' · '+Math.abs(y).toFixed(1)+' px '+(y<0?'up':'down')
+}
+function reset(){
+  shots=[]
+  field.querySelectorAll('.shot').forEach(el=>el.remove())
+  report.hidden=true
+  $('last').textContent='Click the center of each green target. Each shot counts.'
+  place()
+}
+field.onmousedown=e=>{
+  if(e.button!==0||!report.hidden)return
+  const box=target.getBoundingClientRect()
+  const x=e.clientX-box.left-box.width/2,y=e.clientY-box.top-box.height/2
+  const r=Math.hypot(x,y),hit=r<=box.width/2
+  shots.push({x,y,r,hit})
+  const mark=document.createElement('div')
+  mark.className='shot'+(hit?' hit':'')
+  mark.style.left=e.offsetX/field.clientWidth*100+'%'
+  mark.style.top=e.offsetY/field.clientHeight*100+'%'
+  field.append(mark)
+  $('last').textContent=(hit?'Hit · ':'Miss · ')+direction(x,y)
+  place()
+}
+$('reset').onclick=reset
+reset()
+</script>

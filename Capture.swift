@@ -79,6 +79,36 @@ enum CaptureError: LocalizedError {
     }
 }
 
+// A valid idle stream can go quiet. The existing three-second snapshot
+// check confirms the same window without requiring motion inside the crop.
+struct CaptureHealth {
+    private var confirmed: TimeInterval?
+    private var blocked = false
+
+    mutating func update(_ status: SCFrameStatus, at now: TimeInterval) {
+        switch status {
+        case .complete:
+            confirmed = now
+            blocked = false
+        case .idle:
+            if !blocked && confirmed != nil { confirmed = now }
+        case .blank, .suspended, .stopped:
+            confirmed = nil
+            blocked = true
+        default: break
+        }
+    }
+
+    mutating func snapshot(at now: TimeInterval) {
+        if !blocked && confirmed != nil { confirmed = now }
+    }
+
+    func usable(at now: TimeInterval) -> Bool {
+        guard let confirmed else { return false }
+        return now - confirmed < 7
+    }
+}
+
 // Frame state is isolated on queue. Stream and activity lifecycle use the main actor.
 final class Feed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     private let renderer: AVSampleBufferVideoRenderer
@@ -86,7 +116,7 @@ final class Feed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
     private var lastCapture: CapturedWindow?
     private let failure: (Error) -> Void
     private let queue = DispatchQueue(label: "Pinlight.frames", qos: .userInteractive)
-    private var latest: CMSampleBuffer?
+    private var latest: (sample: CMSampleBuffer, snapshot: Bool)?
     private var stream: SCStream?
     private var filter: SCContentFilter?
     private var activity: NSObjectProtocol?
@@ -96,6 +126,10 @@ final class Feed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
     private var recovery: Task<Void,Never>?
     private let clockLock = NSLock()
     private var lastUpdate = 0.0
+    private var health = CaptureHealth()
+    var acceptsInput: Bool {
+        clockLock.withLock { health.usable(at: ProcessInfo.processInfo.systemUptime) }
+    }
     var receivingFrames: Bool {
         clockLock.withLock { lastUpdate > 0 && ProcessInfo.processInfo.systemUptime - lastUpdate < 1.5 }
     }
@@ -113,7 +147,7 @@ final class Feed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
            let status = info[.status] as? Int, status != SCFrameStatus.complete.rawValue { return }
         queue.sync {
             guard !self.stopped, self.lastFrame < started else {return}
-            self.display(sample)
+            self.display(sample, snapshot: true)
         }
     }
     private var retryPending = false
@@ -149,6 +183,9 @@ final class Feed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
         config.minimumFrameInterval = CMTime(value: 1, timescale: 30)
         config.queueDepth = 6
         config.ignoreShadowsSingleWindow = true
+        // Chrome can attach its full-screen toolbar above the target window.
+        // Keep the image within the same bounds used to deliver pointer events.
+        if area == nil { config.includeChildWindows = false }
         config.ignoreGlobalClipSingleWindow = true
         config.scalesToFit = true
         if let area { config.sourceRect = area }
@@ -186,7 +223,7 @@ final class Feed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
         if let activity { ProcessInfo.processInfo.endActivity(activity) }
         activity = nil
         queue.sync { stopped = true; latest = nil }
-        clockLock.withLock { lastUpdate = 0 }
+        clockLock.withLock { lastUpdate = 0; health = CaptureHealth() }
     }
     func stream(_ stream: SCStream, didStopWithError error: Error) {
         let id = ObjectIdentifier(stream)
@@ -196,16 +233,23 @@ final class Feed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
         }
     }
     func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard !stopped, sample.isValid, sample.imageBuffer != nil,
+        guard !stopped, sample.isValid,
               let info = (CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary:false) as? [[SCStreamFrameInfo:Any]])?.first,
-              info[.status] as? Int == SCFrameStatus.complete.rawValue else { return }
-        lastFrame = ProcessInfo.processInfo.systemUptime
-        display(sample)
+              let raw = info[.status] as? Int, let status = SCFrameStatus(rawValue: raw) else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard status == .complete else {
+            if status == .blank || status == .suspended || status == .stopped { latest = nil }
+            clockLock.withLock { health.update(status, at: now) }
+            return
+        }
+        guard sample.imageBuffer != nil else { return }
+        lastFrame = now
+        display(sample, snapshot: false)
     }
-    private func display(_ sample: CMSampleBuffer) {
+    private func display(_ sample: CMSampleBuffer, snapshot: Bool) {
         if renderer.requiresFlushToResumeDecoding || renderer.status == .failed { renderer.flush() }
         guard renderer.isReadyForMoreMediaData else {
-            latest = sample
+            latest = (sample, snapshot)
             if !retryPending {
                 retryPending = true
                 queue.asyncAfter(deadline:.now()+0.08) { [weak self] in
@@ -213,7 +257,7 @@ final class Feed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
                     self.retryPending = false
                     guard !self.stopped, let pending = self.latest else {return}
                     if !self.renderer.isReadyForMoreMediaData { self.renderer.flush() }
-                    self.display(pending)
+                    self.display(pending.sample, snapshot: pending.snapshot)
                 }
             }
             return
@@ -232,6 +276,12 @@ final class Feed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
         renderer.enqueue(sample)
         // A recovery screenshot or a repeated queued frame must not extend
         // the live stream's freshness beyond the last real delivery.
-        clockLock.withLock { lastUpdate = lastFrame }
+        clockLock.withLock {
+            if snapshot { health.snapshot(at: ProcessInfo.processInfo.systemUptime) }
+            else {
+                lastUpdate = lastFrame
+                health.update(.complete, at: lastFrame)
+            }
+        }
     }
 }

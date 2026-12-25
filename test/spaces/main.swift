@@ -30,12 +30,20 @@ func test() async -> Int32 {
         <!doctype html><title>\(title)</title>
         <style>
         body { color:white; font: bold 64px system-ui; text-align:center; padding-top:12vh }
-        body::after { content:""; position:fixed; top:0; right:0; width:35%; height:100%; background:#263d58 }
+        input { caret-color:transparent;color:white; position:fixed; top:0; right:0; width:35%; height:100%; background:#263d58 }
         </style>
-        <body><script>
+        <body><span></span><input><script>
+        const field = document.querySelector('input');
+        let running = true;
+        field.onclick = () => { running = false; document.title = 'Pinlight click'; };
+        field.oninput = () => {
+          document.title = 'Pinlight typed ' + field.value;
+          if (field.value === 'abcd') field.style.backgroundColor = 'lime';
+        };
         function draw(t) {
           document.body.style.backgroundColor = 'hsl(' + (t/7 % 360) + ' 62% 36%)';
-          document.body.textContent = Math.floor(t);
+          document.querySelector('span').textContent = Math.floor(t);
+          if (!running) return;
           requestAnimationFrame(draw);
         }
         requestAnimationFrame(draw);
@@ -43,7 +51,18 @@ func test() async -> Int32 {
         """
         try html.write(to: page, atomically: true, encoding: .utf8)
         let passive = CommandLine.arguments.contains("--passive")
-        let config = live.configuration(restore: false)
+        let suite = "Pinlight.SpaceTest." + UUID().uuidString
+        let store = UserDefaults(suiteName: suite)!
+        defer { store.removePersistentDomain(forName: suite) }
+        LivePreferences(defaults: store).set(true, id: live.id, name: live.name)
+        let saved = LivePreferences(defaults: UserDefaults(suiteName: suite)!).saved
+        let fullscreenSource = CommandLine.arguments.contains("--fullscreen-source")
+        if fullscreenSource {
+            driver.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            await wait(0.5)
+        }
+        let config = live.configuration(restore: false, keepLive: saved[live.id] != nil)
         config.activates = !passive
         config.createsNewApplicationInstance = true
         config.arguments += ["--user-data-dir=" + profile.path, "--no-first-run", "--no-default-browser-check",
@@ -59,13 +78,45 @@ func test() async -> Int32 {
             if source != nil { break }
             await wait(0.15)
         }
+        if fullscreenSource {
+            browser.activate(options: [])
+            await wait(0.7)
+            let chromeApp = AXUIElementCreateApplication(pid)
+            var requested = false
+            for _ in 0..<30 {
+                var value: CFTypeRef?
+                AXUIElementCopyAttributeValue(chromeApp, kAXWindowsAttribute as CFString, &value)
+                if let chrome = (value as? [AXUIElement])?.first,
+                   AXUIElementSetAttributeValue(chrome, "AXFullScreen" as CFString, kCFBooleanTrue) == .success {
+                    requested = true
+                    break
+                }
+                await wait(0.1)
+            }
+            guard requested else { print("Chrome did not enter full screen"); throw Failure.transition }
+            await wait(1.8)
+            let all = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
+            source = all.windows.first { $0.owningApplication?.processID == pid && $0.title == title && $0.frame.width >= NSScreen.main!.frame.width - 2 }
+        }
         guard let source, let screen = NSScreen.main else { throw Failure.missingSource }
         let target = WindowTarget(id: source.windowID, pid: pid)
         if !passive {
             browser.activate(options: [])
             await wait(1.0)
         }
-        let before = target.frame()
+        // During a Space animation macOS reports a sliding screen offset.
+        // Establish the baseline only after the test window settles.
+        var baseline = target.frame()
+        var stable = 0
+        for _ in 0..<40 {
+            await wait(0.1)
+            let current = target.frame()
+            stable = current == baseline && current?.intersects(CGDisplayBounds(CGMainDisplayID())) == true ? stable + 1 : 0
+            baseline = current
+            if stable >= 5 { break }
+        }
+        guard stable >= 5 else { throw Failure.transition }
+        let before = baseline
         let displays = NSScreen.screens.map(\.frame)
         let moving = CGRect(x: 0.08, y: 0.38, width: 0.25, height: 0.26)
         let selection = moving.applying(CGAffineTransform(scaleX: source.frame.width, y: source.frame.height))
@@ -88,7 +139,11 @@ func test() async -> Int32 {
         snapshot.height = 100
         snapshot.ignoreShadowsSingleWindow = true
         snapshot.showsCursor = false
-        let switched = !passive && target.onDesktop
+        let switched = !passive && !fullscreenSource && target.onDesktop
+        if fullscreenSource {
+            driver.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        }
         if !switched {
             print("Watching a source on another desktop without moving focus")
             for _ in 0..<100 {
@@ -101,7 +156,11 @@ func test() async -> Int32 {
             NSApp.activate(ignoringOtherApps: true)
             await wait(0.8)
             driver.toggleFullScreen(nil)
-            await wait(1.5)
+            for _ in 0..<60 {
+                if !target.onDesktop && window.isOnActiveSpace && window.occlusionState.contains(.visible) { break }
+                await wait(0.1)
+            }
+            await wait(0.6)
         }
         session.refresh()
         var pictures = Set<UInt64>()
@@ -137,61 +196,97 @@ func test() async -> Int32 {
         }
         print("Hidden source ·", pictures.count, "distinct buffers out of 32 ·", colors.count, "distinct preview samples out of 7")
         guard pictures.count >= 28, colors.count >= 5 else { throw Failure.frozen }
-        // A moving page can still contain a frozen selection. Keep the rest
-        // of the page animating so that fresh stream callbacks keep arriving.
-        guard let canvas = window.contentView,
-              let notice = canvas.subviews.first(where: { $0.identifier?.rawValue == "sourceNotice" }) as? NSButton,
-              let toggle = canvas.subviews.flatMap(\.subviews).first(where: {
-                  $0.identifier?.rawValue == "interactionToggle"
-              }) as? NSButton else { throw Failure.preview }
-        let interaction = AXIsProcessTrusted() && toggle.isEnabled
-        if interaction { toggle.performClick(nil) }
-        func mouse(_ type: NSEvent.EventType) -> NSEvent {
-            NSEvent.mouseEvent(with: type, location: .init(x: canvas.bounds.midX, y: canvas.bounds.midY),
-                               modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                               windowNumber: window.windowNumber, context: nil, eventNumber: 0,
-                               clickCount: 1, pressure: 1)!
-        }
-        let outline = canvas.layer?.borderColor
-        if interaction {
-            canvas.mouseDown(with: mouse(.leftMouseDown))
-            canvas.mouseUp(with: mouse(.leftMouseUp))
-            guard window.isKeyWindow, canvas.layer?.borderWidth == 2.5 else { throw Failure.staleInput }
-        }
-        canvas.mouseEntered(with: mouse(.mouseMoved))
-        panel.setCrop(moving.offsetBy(dx: 0.64, dy: 0))
-        await wait(4.2)
-        guard !target.onDesktop, session.feed?.receivingFrames == true,
-              notice.isHidden, notice.title.isEmpty else {
-            print("Expected still crop with active stream", target.onDesktop, notice.isHidden, notice.title)
-            throw Failure.staleInput
-        }
-        if interaction {
-            guard toggle.state == .on, window.isKeyWindow, canvas.layer?.borderColor == outline else {
-                print("Focus or selection lost during pause")
+        if CommandLine.arguments.contains("--visual-only") {
+            guard target.frame() == before, displays == NSScreen.screens.map(\.frame) else { throw Failure.transition }
+            print("PASS moving preview on another desktop with unchanged window and displays")
+            result = 0
+        } else {
+            // A moving page can still contain a frozen selection. Keep the rest
+            // of the page animating so that fresh stream callbacks keep arriving.
+            guard let canvas = window.contentView,
+                  let notice = canvas.subviews.first(where: { $0.identifier?.rawValue == "sourceNotice" }) as? NSButton,
+                  let toggle = canvas.subviews.flatMap(\.subviews).first(where: {
+                      $0.identifier?.rawValue == "interactionToggle"
+                  }) as? NSButton else { throw Failure.preview }
+            let interaction = AXIsProcessTrusted() && toggle.isEnabled
+            if interaction { toggle.performClick(nil) }
+            func mouse(_ type: NSEvent.EventType) -> NSEvent {
+                NSEvent.mouseEvent(with: type, location: .init(x: canvas.bounds.midX, y: canvas.bounds.midY),
+                                   modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                   windowNumber: window.windowNumber, context: nil, eventNumber: 0,
+                                   clickCount: 1, pressure: 1)!
+            }
+            func pageResult() -> String {
+                let rows = CGWindowListCopyWindowInfo(.optionIncludingWindow, target.id) as? [[String:Any]]
+                return rows?.first?[kCGWindowName as String] as? String ?? ""
+            }
+            func expect(_ expected: String) async throws {
+                for _ in 0..<30 {
+                    if !target.onDesktop && pageResult() == expected { print("PASS", expected); return }
+                    await wait(0.05)
+                }
+                print("FAIL expected", expected, "got", pageResult(), "on desktop", target.onDesktop,
+                      "key", window.isKeyWindow, "target focused", target.focused(),
+                      "frames", session.feed?.receivingFrames == true)
                 throw Failure.staleInput
             }
-            print("PASS focused selection stays on during a still image")
-            window.resignKey()
-            canvas.mouseDown(with: mouse(.leftMouseDown))
-            canvas.mouseUp(with: mouse(.leftMouseUp))
-            guard !window.isKeyWindow else { throw Failure.staleInput }
+            func typeLetter(_ letter: String, code: UInt16) {
+                for down in [true, false] {
+                    let key = NSEvent.keyEvent(with: down ? .keyDown : .keyUp, location: .zero, modifierFlags: [],
+                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                        context: nil, characters: letter, charactersIgnoringModifiers: letter, isARepeat: false,
+                        keyCode: code)!
+                    window.sendEvent(key)
+                }
+            }
+            panel.setCrop(moving.offsetBy(dx: 0.64, dy: 0))
+            await wait(4.2)
+            guard !target.onDesktop, notice.isHidden, interaction else { throw Failure.staleInput }
+            // Verify delivery inside Chrome, not just the panel's key status.
+            window.sendEvent(mouse(.leftMouseDown))
+            window.sendEvent(mouse(.leftMouseUp))
+            try await expect("Pinlight click")
+            typeLetter("a", code: 0)
+            try await expect("Pinlight typed a")
+            for i in 0..<41 {
+                await wait(0.2)
+                if !window.isKeyWindow {
+                    print("Focus lost after", i, "ticks. Test window active", driver.isKeyWindow, "active app", NSApp.isActive, "toggle", toggle.state.rawValue)
+                    throw Failure.transition
+                }
+            }
+            guard !target.onDesktop, session.feed?.acceptsInput == true else { throw Failure.staleInput }
+            typeLetter("b", code: 11)
+            try await expect("Pinlight typed ab")
+            typeLetter("c", code: 8)
+            typeLetter("d", code: 2)
+            try await expect("Pinlight typed abcd")
+            var renderedInput = false
+            for _ in 0..<10 {
+                await wait(0.12)
+                let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: snapshot)
+                let bitmap = NSBitmapImageRep(cgImage: image)
+                if let pixel = bitmap.colorAt(x: 95, y: 63)?.usingColorSpace(.sRGB),
+                   pixel.greenComponent > 0.8 && pixel.redComponent < 0.6 {
+                    renderedInput = true
+                    break
+                }
+            }
+            print("Input picture updated", renderedInput, "source on current desktop", target.onDesktop)
+            guard renderedInput, !target.onDesktop else { throw Failure.frozen }
+            print("PASS rendered preview reflects text entered after idle")
+            toggle.performClick(nil)
+            if switched {
+                driver.toggleFullScreen(nil)
+                await wait(1.3)
+            }
+            guard !switched || target.onDesktop, target.frame() == before, displays == NSScreen.screens.map(\.frame) else {
+                print("Return interrupted", target.onDesktop, before as Any, target.frame() as Any)
+                throw Failure.transition
+            }
+            print("PASS live preview, same source window and display layout")
+            result = 0
         }
-        print("PASS repeated frames detected with interaction", interaction ? "on and focus blocked" : "off")
-        panel.setCrop(moving)
-        await wait(1.2)
-        guard !target.onDesktop, notice.isHidden, session.feed?.receivingFrames == true else { throw Failure.frozen }
-        print("PASS no source prompt while still or moving")
-        if switched {
-            driver.toggleFullScreen(nil)
-            await wait(1.3)
-        }
-        guard !switched || target.onDesktop, target.frame() == before, displays == NSScreen.screens.map(\.frame) else {
-            print("Return interrupted", target.onDesktop, before as Any, target.frame() as Any)
-            throw Failure.transition
-        }
-        print("PASS live preview, same source window and display layout")
-        result = 0
     } catch { print("FAIL", error) }
     pin?.close()
     if driver.styleMask.contains(.fullScreen) { driver.toggleFullScreen(nil); await wait(1.3) }

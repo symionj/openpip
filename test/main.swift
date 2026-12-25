@@ -85,6 +85,29 @@ func checkZoom(_ window: NSWindow, screen: NSScreen) async throws {
     print("PASS zoom restores size and position, including at screen edges")
 }
 
+@MainActor
+func checkKeepLive() {
+    let suite = "Pinlight.PreferenceTest." + UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let prefs = LivePreferences(defaults: defaults)
+    check(prefs.saved.isEmpty, "Keep Live defaults to off")
+    prefs.set(true, id: "a", name: "A")
+    prefs.set(true, id: "b", name: "B")
+    let reopened = LivePreferences(defaults: UserDefaults(suiteName: suite)!)
+    check(reopened.saved == ["a":"A", "b":"B"], "Keep Live saved per app")
+    reopened.set(false, id: "a", name: "A")
+    check(prefs.saved == ["b":"B"], "Removing one choice keeps the other")
+    for item in LiveApp.choices(saved: []) {
+        check(item.configuration(restore: false, keepLive: false).arguments.isEmpty, "Normal launch")
+        let live = item.configuration(restore: true, keepLive: true).arguments
+        check(live.contains("--disable-backgrounding-occluded-windows"), "Background drawing requested")
+        check(live.contains("--restore-last-session") == item.browser, "Browser restore only")
+        print("PASS launch options", item.name)
+    }
+    print("PASS optional Keep Live settings")
+}
+
 func checkLayout() {
     let original = CGRect(x: 200, y: 200, width: 300, height: 150)
     for a in [0.0, 0.5, 1.0] {
@@ -128,21 +151,23 @@ func checkLayout() {
 }
 
 func checkActivity() {
-    var tracker = PictureActivity()
-    check(!tracker.unchanged(1, at: 5), "Initial picture")
-    check(!tracker.recentlyChanged(at: 5), "A single frame cannot unlock off-desktop input")
-    check(!tracker.unchanged(1, at: 7.9), "Ignore short pauses")
-    check(tracker.unchanged(1, at: 8), "Repeated frames are still")
-    check(!tracker.unchanged(2, at: 8.1), "Updated picture clears notice")
-    check(tracker.recentlyChanged(at: 8.1), "Motion confirms a live picture")
-    check(!tracker.recentlyChanged(at: 11.2), "Off-desktop input expires between monitor ticks")
-    check(!tracker.unchanged(nil, at: 20), "No guess for an unsupported buffer")
-    check(!tracker.recentlyChanged(at: 20), "Missing picture blocks input")
-    _ = tracker.unchanged(2, at: 20.1)
-    check(!tracker.recentlyChanged(at: 20.1), "Repeating the old picture cannot resume input")
-    _ = tracker.unchanged(nil, at: 21)
-    _ = tracker.unchanged(3, at: 21.2)
-    check(tracker.recentlyChanged(at: 21.2), "First fresh picture restores input after a gap")
+    var health = CaptureHealth()
+    health.update(.idle, at: 1)
+    check(!health.usable(at: 1), "Idle before first picture is unsafe")
+    health.update(.complete, at: 2)
+    health.update(.idle, at: 6)
+    health.snapshot(at: 9)
+    check(health.usable(at: 12), "Idle verified window stays interactive")
+    check(!health.usable(at: 17), "Lost feed blocks input")
+    for status in [SCFrameStatus.suspended, .blank, .stopped] {
+        health.update(.complete, at: 18)
+        health.update(status, at: 19)
+        health.update(.idle, at: 20)
+        health.snapshot(at: 21)
+        check(!health.usable(at: 21), "Blocked stream cannot be unlocked by stale frames")
+    }
+    health.update(.complete, at: 22)
+    check(health.usable(at: 22), "First usable frame restores input")
     for format in [kCVPixelFormatType_32BGRA, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
                    kCVPixelFormatType_420YpCbCr8BiPlanarFullRange] {
         var storage: CVPixelBuffer?
@@ -172,13 +197,14 @@ func checkActivity() {
         fill(left: false, value: 123)
         check(start != sample(), "Detect movement inside selection")
     }
-    print("PASS frozen frame detection and crop isolation in three pixel formats")
+    print("PASS capture health and crop isolation in three pixel formats")
 }
 
 MainActor.assumeIsolated {
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
     Task { @MainActor in
+        checkKeepLive()
         checkLayout()
         checkActivity()
         if !CommandLine.arguments.contains("--skip-shortcut") { checkShortcut() }

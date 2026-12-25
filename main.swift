@@ -12,6 +12,8 @@ final class Pinlight: NSObject, NSApplicationDelegate {
     private var generation = 0
     private var detaching = false
     private var launching = false
+    private var checkingPicture = false
+    private let livePreferences = LivePreferences(defaults: .standard)
     private var prepared = [String: NSRunningApplication]()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -109,22 +111,62 @@ final class Pinlight: NSObject, NSApplicationDelegate {
         add("Pin Browser Tab in New Window…", #selector(pinTab))
         menu.items.last?.toolTip = "Option-click Pinlight with a Chrome or Safari tab open. Moves the tab to its own window."
         let apps = NSMenu()
-        for item in LiveApp.choices() {
+        let saved = livePreferences.saved
+        let choices = LiveApp.choices(saved: Set(saved.keys))
+        for item in choices {
+            let enabled = saved[item.id] != nil
             let active = prepared[item.id]?.isTerminated == false
-            let title = active ? "\(item.name) · Started" : "\(item.name)…"
-            let entry = apps.addItem(withTitle: title, action: #selector(prepareApp(_:)), keyEquivalent: "")
-            entry.target = self
-            entry.representedObject = item.url
+            if enabled && !active && item.running.isEmpty {
+                add("Open \(item.name) with Keep Live", #selector(openSaved(_:)))
+                menu.items.last?.representedObject = item.url
+            }
+            let entry = apps.addItem(withTitle: item.name, action: nil, keyEquivalent: "")
             entry.image = NSWorkspace.shared.icon(forFile: item.url.path)
             entry.image?.size = NSSize(width: 16, height: 16)
             entry.toolTip = item.url.path
-            entry.state = active ? .on : .off
+            entry.state = enabled ? .on : .off
+            let actions = NSMenu()
+            entry.submenu = actions
+            func command(_ title: String, _ action: Selector) -> NSMenuItem {
+                let command = actions.addItem(withTitle: title, action: action, keyEquivalent: "")
+                command.target = self
+                command.representedObject = item.url
+                return command
+            }
+            let remember = command("Remember for This App", #selector(rememberLive(_:)))
+            remember.state = enabled ? .on : .off
+            remember.toolTip = "Use Keep Live when you open this app from Pinlight. May use more battery."
+            actions.addItem(.separator())
+            if active {
+                actions.addItem(withTitle: "Started with Keep Live", action: nil, keyEquivalent: "")
+                if !enabled {
+                    actions.addItem(withTitle: "Ends when you quit \(item.name)", action: nil, keyEquivalent: "")
+                }
+            } else {
+                let closed = item.running.isEmpty
+                let verb = closed ? "Open" : "Restart"
+                if closed && !enabled {
+                    _ = command("Open Normally", #selector(openNormally(_:)))
+                }
+                let title = enabled ? "\(verb) with Keep Live…" : "\(verb) with Keep Live Once…"
+                _ = command(title, #selector(prepareApp(_:)))
+            }
+        }
+        for (id, name) in saved where !choices.contains(where: { $0.id == id }) {
+            let forget = apps.addItem(withTitle: "Forget \(name) (Unavailable)", action: #selector(forgetLive(_:)), keyEquivalent: "")
+            forget.target = self
+            forget.representedObject = id
         }
         if !apps.items.isEmpty {
             add("Keep Apps Live Across Desktops")
             menu.items.last?.submenu = apps
         }
         if pin != nil {
+            if checkingPicture {
+                add("Checking Picture…")
+            } else {
+                add("Check for Picture Changes", #selector(checkPicture))
+            }
             add("Refresh Preview", #selector(refreshPreview))
             add("Close Preview", #selector(stop))
         }
@@ -151,6 +193,66 @@ final class Pinlight: NSObject, NSApplicationDelegate {
         }
     }
 
+    @objc private func checkPicture() {
+        guard !checkingPicture, let session = pin else { return }
+        checkingPicture = true
+        Task {
+            defer { checkingPicture = false }
+            var samples = 0
+            var pictures = Set<UInt64>()
+            var away = true
+            for _ in 0..<16 {
+                try? await Task.sleep(for: .milliseconds(160))
+                guard pin === session else { return }
+                guard let state = session.target.state, session.feed != nil else { break }
+                away = away && !state.onDesktop
+                let video = session.panel.video
+                if let frame = video.sampleBufferRenderer.displayedPixelBuffer(),
+                   let viewport = video.superlayer?.bounds.size,
+                   let signature = PictureActivity.sample(frame, video: video.frame, viewport: viewport) {
+                    pictures.insert(signature)
+                    samples += 1
+                }
+            }
+            guard samples >= 12 else {
+                alert("Couldn’t check the picture", "Refresh the preview and try again.")
+                return
+            }
+            let location = away ? "The source was off this desktop throughout the check." :
+                "To test across desktops, switch away from the source window and run this check again."
+            let result = pictures.count > 1 ? "Picture changed" : "No change detected"
+            let detail = pictures.count > 1 ? "\(pictures.count) different pictures in \(samples) checks." :
+                "A still page can look frozen. Play a video or scroll the pinned area during the check."
+            alert(result, detail + "\n\n" + location)
+        }
+    }
+
+    @objc private func openSaved(_ sender: NSMenuItem) {
+        guard !launching, let url = sender.representedObject as? URL, let item = LiveApp(url),
+              livePreferences.saved[item.id] != nil else { return }
+        launch(item, current: nil, keepLive: true)
+    }
+
+    @objc private func forgetLive(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        livePreferences.set(false, id: id, name: "")
+    }
+
+    @objc private func rememberLive(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL, let item = LiveApp(url) else { return }
+        let enabled = livePreferences.saved[item.id] == nil
+        livePreferences.set(enabled, id: item.id, name: item.name)
+        if enabled && prepared[item.id]?.isTerminated != false {
+            prepare(item)
+        }
+    }
+
+    @objc private func openNormally(_ sender: NSMenuItem) {
+        guard !launching, let url = sender.representedObject as? URL, let item = LiveApp(url),
+              livePreferences.saved[item.id] == nil else { return }
+        launch(item, current: nil, keepLive: false)
+    }
+
     @objc private func prepareApp(_ sender: NSMenuItem) {
         guard let url = sender.representedObject as? URL, let item = LiveApp(url) else { return }
         prepare(item)
@@ -171,23 +273,32 @@ final class Pinlight: NSObject, NSApplicationDelegate {
         let action = current == nil ? "Open" : "Restart"
         let prompt = NSAlert()
         prompt.messageText = "\(action) \(item.name) for live previews?"
-        var message = "This lets the app keep drawing on another desktop until you quit it. It can use more battery."
+        let saved = livePreferences.saved[item.id] != nil
+        var message = saved
+            ? "Keep Live is saved for launches from Pinlight. Opening the app from the Dock is unchanged."
+            : "Keep Live applies only until you quit this app."
+        message += " It asks the app to keep drawing on other desktops and can use more battery."
         if current != nil {
             message += "\n\nSave your work first. All \(item.name) windows will close."
             if item.browser { message += " Pinlight will request tab restore. Private tabs and unsaved forms can be lost." }
         }
         message += "\n\nOnce the app opens, select the area to pin."
         prompt.informativeText = message
-        prompt.addButton(withTitle: "Cancel")
+        prompt.addButton(withTitle: saved ? "Later" : "Cancel")
         prompt.addButton(withTitle: "\(action) \(item.name)")
         NSApp.activate(ignoringOtherApps: true)
         let choice = prompt.runModal()
         guard choice == .alertSecondButtonReturn else { return }
+        launch(item, current: current, keepLive: true)
+    }
+
+    private func launch(_ item: LiveApp, current: NSRunningApplication?, keepLive: Bool) {
         launching = true
         Task {
             defer { launching = false }
             do {
-                prepared[item.id] = try await item.start(restarting: current)
+                let opened = try await item.start(restarting: current, keepLive: keepLive)
+                prepared[item.id] = keepLive ? opened : nil
                 if let current, pin?.target.pid == current.processIdentifier { stop() }
             } catch {
                 alert("Couldn’t start \(item.name)", error.localizedDescription)
@@ -212,7 +323,7 @@ final class Pinlight: NSObject, NSApplicationDelegate {
 
         Drag the preview to move it or a corner to resize. Click the pointer to interact.
 
-        Switching desktops? Right-click Pinlight and choose “Keep Apps Live Across Desktops.”
+        Switching desktops? Choose “Keep Apps Live Across Desktops” and an app. Select “Remember for This App” to add a shortcut when it’s closed. Launch it from Pinlight each time.
         """)
     }
 

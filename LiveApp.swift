@@ -1,5 +1,19 @@
 import AppKit
 
+// Only store app identifiers and display names. Resolve the actual installation
+// again before launch, including saved Electron apps that are currently closed.
+struct LivePreferences {
+    let defaults: UserDefaults
+    private let key = "KeepLiveApps"
+    var saved: [String: String] { defaults.dictionary(forKey: key) as? [String: String] ?? [:] }
+
+    func set(_ enabled: Bool, id: String, name: String) {
+        var entries = saved
+        entries[id] = enabled ? name : nil
+        defaults.set(entries, forKey: key)
+    }
+}
+
 /// Chromium decides whether to paint hidden windows when the app launches.
 /// Only a user-requested launch gets these arguments. Never edit an app bundle,
 /// read a browser profile, or alter global preferences.
@@ -27,13 +41,13 @@ struct LiveApp {
         name = url.deletingPathExtension().lastPathComponent
     }
 
-    static func choices() -> [LiveApp] {
+    static func choices(saved: Set<String>) -> [LiveApp] {
         var choices = [String: LiveApp]()
         // Running apps cover Electron installations with custom bundle identifiers.
         for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular {
             if let url = app.bundleURL, let item = LiveApp(url) { choices[item.id] = item }
         }
-        for id in browsers.union(["com.openai.codex"]) where choices[id] == nil {
+        for id in browsers.union(saved).union(["com.openai.codex", "com.tinyspeck.slackmacgap", "com.hnc.Discord", "com.microsoft.VSCode"]) where choices[id] == nil {
             if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id),
                let item = LiveApp(url), item.id == id { choices[id] = item }
         }
@@ -45,9 +59,9 @@ struct LiveApp {
     }
 
     var browser: Bool { Self.browsers.contains(id) }
-    func configuration(restore: Bool) -> NSWorkspace.OpenConfiguration {
+    func configuration(restore: Bool, keepLive: Bool) -> NSWorkspace.OpenConfiguration {
         let config = NSWorkspace.OpenConfiguration()
-        config.arguments = ["--disable-backgrounding-occluded-windows"]
+        if keepLive { config.arguments = ["--disable-backgrounding-occluded-windows"] }
         if browser && restore { config.arguments.append("--restore-last-session") }
         return config
     }
@@ -64,7 +78,7 @@ struct LiveApp {
     }
 
     /// Call only after confirming the exact app and, for a restart, the process.
-    func start(restarting previous: NSRunningApplication?) async throws -> NSRunningApplication {
+    func start(restarting previous: NSRunningApplication?, keepLive: Bool) async throws -> NSRunningApplication {
         if let previous {
             guard running.count == 1, previous.bundleIdentifier == id, previous.bundleURL == url,
                   running.first == previous, !previous.isTerminated else { throw Problem.changed }
@@ -77,6 +91,6 @@ struct LiveApp {
         }
         try Task.checkCancellation()
         guard running.isEmpty, LiveApp(url)?.id == id else { throw Problem.changed }
-        return try await NSWorkspace.shared.openApplication(at: url, configuration: configuration(restore: previous != nil))
+        return try await NSWorkspace.shared.openApplication(at: url, configuration: configuration(restore: previous != nil, keepLive: keepLive))
     }
 }

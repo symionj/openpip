@@ -22,15 +22,16 @@ Pinlight only forwards keys while interaction is on, the preview has focus, and 
 
 Most Mac apps work with a normal selection. Some browsers and desktop apps stop drawing a window when you switch desktops. For those apps, set up background drawing before you pin.
 
-1. Save your work. Right-click Pinlight and choose **Keep Apps Live Across Desktops**.
-2. Choose Chrome or another listed app. Pinlight asks before opening or restarting it. A restart closes all windows for that app. For browsers, Pinlight requests tab restore, but private tabs and unsaved forms can be lost.
-3. Once the app opens, pin your area as usual. Leave the source window open and unminimized. It can stay in full screen.
+1. Right-click Pinlight and choose **Keep Apps Live Across Desktops**, then choose an app. If an Electron app is missing, open it once and check the menu while it’s running.
+2. Choose **Remember for This App** to save your choice, or use **Keep Live Once** for one session. Everything starts off. Choosing **Later** keeps your saved choice without restarting anything.
+3. Save your work before confirming a restart. All windows for that app will close. Pinlight asks browsers to restore tabs, but private tabs and unsaved forms can be lost.
+4. Keep the source window open and unminimized. Select the area to pin. To test it, play something that moves, switch desktops and choose **Check for Picture Changes**. This compares the pinned area for about 2.5 seconds without saving images. A still page can look the same as a frozen one.
 
-This works for the current launch. Repeat after quitting the source app. It can use more battery. To return to the usual behavior, quit that app and open it normally. Pinlight leaves your display layout alone.
+When a saved app is closed, use **Open [app] with Keep Live** in the main Pinlight menu. If the app is already running normally, choose **Restart with Keep Live** in its submenu. Launching from the Dock or Finder still works as usual. Pinlight never restarts apps on its own. Uncheck **Remember for This App** to remove the shortcut. An app already started with Keep Live keeps that setting until it quits.
 
-The menu uses the Chromium launch option `--disable-backgrounding-occluded-windows`. It lists supported browser families and running apps that look like Electron or Chromium apps. Each app decides whether to honor the option. Safari, protected video, minimized windows and apps that pause themselves may still stop updating.
+Keep Live can use more battery. The menu uses the Chromium launch option `--disable-backgrounding-occluded-windows`. It lists supported browser families and running apps that look like Electron or Chromium apps. Each app decides whether to honor the option. Safari, protected video, minimized windows and apps that pause themselves may still stop updating.
 
-On another desktop, Pinlight waits for the selected area to change before sending input. If the picture stops changing for three seconds, input pauses again. This can happen with a still page too. The picture stays clear while Pinlight waits for changes. Pinlight checks the selected area locally and saves no images.
+A text field can sit still on another desktop and still receive your first click or keystroke. Pinlight checks the connection to the selected window. If macOS reports a blank or suspended stream, the window disappears, or the capture stops responding, input pauses. Pinlight never replays blocked input.
 
 When the source stops supplying frames, Pinlight requests another picture from the same window. Right-click the menu bar icon and choose **Refresh Preview** to try again.
 
@@ -55,5 +56,6 @@ Run these commands from the repo folder in a Mac desktop session. The tests brie
 - `bash test/run` temporarily registers ⌘⇧4 and sends a shortcut event to the test app. Use `bash test/run --skip-shortcut` if another running copy already uses the shortcut. It checks resizing, zoom, pointer alignment, interrupted drags, dropped connections, closed windows and recovery.
 - `bash test/cross` sends a click and scroll to a separate test window. Check for both click and wheel messages at (23, 140). This test needs permission to send events.
 - `bash test/browser/run` starts an isolated Chrome profile with local test pages, detaches a tab and verifies that its preview changes color behind another window. This needs Screen Recording and Accessibility.
-- `bash test/spaces/run` starts a separate Chrome profile with the same launch option as the menu, enters a full-screen Space and checks that the source is off the current desktop. It compares the video buffer with the visible preview. It also checks a still selection on a moving page, recovery, the source window and the display layout. Leave the test in front until it returns. This needs Screen Recording.
+- `bash test/spaces/run` starts a separate Chrome profile with the same launch option as the menu, enters a full-screen Space and checks that the source is off the current desktop. It compares the video buffer with the visible preview. It also checks actual clicks and typing after a pause in a background text field, visual feedback, the source window and the display layout. Leave the test in front until it returns. This needs Screen Recording.
+- `bash test/spaces/run --fullscreen-source` puts the test browser itself in full screen, then checks its preview from another desktop. Add `--visual-only` to check the moving picture without sending clicks or typing.
 - `bash test/input/run` checks pointer movement in active Chrome, then covers a test window to verify scrolling, dragging, clicking, typing and focus release. It uses an isolated profile with a local page.

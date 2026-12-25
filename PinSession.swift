@@ -28,7 +28,7 @@ final class PinSession {
         self.name = name
         self.filter = filter
         panel.setTarget(target)
-        panel.watch { [weak self] in self?.feed?.receivingFrames == true }
+        panel.watch { [weak self] in self?.feed?.acceptsInput == true }
         panel.onReturn = { [weak self] in self?.feed?.refresh(force: true) }
         panel.onMissing = { [weak self] in
             guard let self, !self.closed, !self.connecting else { return }

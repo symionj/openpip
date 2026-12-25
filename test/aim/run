@@ -1,0 +1,10 @@
+#!/bin/bash
+set -eu
+cd "$(dirname "$0")/../.."
+dir=$(mktemp -d /tmp/pinlight-aim.XXXXXX)
+trap 'if [ -n "${pid:-}" ]; then kill -TERM "$pid" 2>/dev/null || true; wait "$pid" || true; fi; rm -rf "$dir"' EXIT
+swiftc -target arm64-apple-macos15.0 test/aim/main.swift Interaction.swift Preview.swift Capture.swift PinSession.swift -o "$dir/aim"
+cp test/aim/index.html "$dir/index.html"
+"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --user-data-dir="$dir/profile" --no-first-run --no-default-browser-check --disable-backgrounding-occluded-windows --window-size=1100,800 "file://$dir/index.html" >"$dir/log" 2>&1 &
+pid=$!
+"$dir/aim" "$pid" "$@"
