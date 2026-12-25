@@ -1,0 +1,8 @@
+set -e
+swiftc -target arm64-apple-macos15.0 test/sender/main.swift Interaction.swift -o test/send
+swiftc test/receiver/main.swift -o test/receive
+test/receive &
+pid=$!
+sleep 0.55
+test/send "$pid"
+wait "$pid"

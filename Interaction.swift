@@ -1,0 +1,88 @@
+import AppKit
+
+// Only address the captured process and window. Never send a global mouse click.
+struct WindowTarget {
+    let id: CGWindowID
+    let pid: pid_t
+
+    func frame() -> CGRect? {
+        guard let info = (CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String:Any]])?.first,
+              info[kCGWindowOwnerPID as String] as? Int32 == pid,
+              info[kCGWindowNumber as String] as? UInt32 == id,
+              let bounds = info[kCGWindowBounds as String] as? NSDictionary else { return nil }
+        return CGRect(dictionaryRepresentation: bounds as CFDictionary)
+    }
+
+    // macOS needs a window-local point for background events. Disable input if unavailable.
+    typealias SetPoint = @convention(c) (CGEvent, CGPoint) -> Void
+    static let setPoint: SetPoint? = {
+        guard let fn = dlsym(dlopen(nil,RTLD_NOW),"CGEventSetWindowLocation") else {return nil}
+        return unsafeBitCast(fn,to:SetPoint.self)
+    }()
+
+    func send(_ event: CGEvent, at point: CGPoint) {
+        guard let f = frame(), f.contains(point), let setPoint = Self.setPoint, let base = NSEvent.mouseEvent(with:.leftMouseDown,location:CGPoint(x:point.x,y:CGDisplayBounds(CGMainDisplayID()).height-point.y),modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:Int(id),context:nil,eventNumber:1,clickCount:1,pressure:1)?.cgEvent else {return}
+        let raw = event
+        let event = base
+        event.type = raw.type
+        event.flags = []
+        event.location = point
+        if raw.type == .scrollWheel {
+            for field in [CGEventField.scrollWheelEventDeltaAxis1,.scrollWheelEventDeltaAxis2,.scrollWheelEventPointDeltaAxis1,.scrollWheelEventPointDeltaAxis2,.scrollWheelEventIsContinuous,.scrollWheelEventScrollPhase,.scrollWheelEventMomentumPhase,.scrollWheelEventFixedPtDeltaAxis1,.scrollWheelEventFixedPtDeltaAxis2] {
+                event.setIntegerValueField(field,value:raw.getIntegerValueField(field))
+            }
+        } else {event.setIntegerValueField(.mouseEventClickState,value:raw.getIntegerValueField(.mouseEventClickState))}
+        event.setIntegerValueField(.mouseEventWindowUnderMousePointer, value:Int64(id))
+        event.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value:Int64(id))
+        setPoint(event,CGPoint(x:point.x-f.minX,y:point.y-f.minY))
+        event.postToPid(pid)
+    }
+
+    static func mapped(_ point: CGPoint, video: CGRect, window: CGRect) -> CGPoint? {
+        guard video.contains(point), !window.isEmpty else { return nil }
+        return CGPoint(x:window.minX + (point.x-video.minX)/video.width*window.width,
+                       y:window.minY + (video.maxY-point.y)/video.height*window.height)
+    }
+
+    func click(at point: CGPoint, count: Int) {
+        for type in [CGEventType.leftMouseDown,.leftMouseUp] {
+            guard let event = CGEvent(mouseEventSource:nil,mouseType:type,mouseCursorPosition:point,mouseButton:.left) else {return}
+            event.flags = []
+            event.setIntegerValueField(.mouseEventClickState,value:Int64(count))
+            send(event,at:point)
+        }
+    }
+}
+
+struct Stretch {
+    let start: CGRect
+    let mouse: CGPoint
+    let x: CGFloat
+    let y: CGFloat
+
+    init?(_ frame:CGRect, _ point:CGPoint) {
+        start = frame
+        mouse = point
+        let dx = min(point.x-frame.minX,frame.maxX-point.x)
+        let dy = min(point.y-frame.minY,frame.maxY-point.y)
+        let corner = dx < 21 && dy < 21
+        x = dx < 7 || corner ? (point.x < frame.midX ? -1 : 1) : 0
+        y = dy < 7 || corner ? (point.y < frame.midY ? -1 : 1) : 0
+        if x == 0 && y == 0 { return nil }
+    }
+
+    func resized(_ p:CGPoint, minWidth:CGFloat, screen:CGRect) -> CGRect {
+        let ratio = start.width/start.height
+        let dx = x*(p.x-mouse.x)
+        let dy = y*(p.y-mouse.y)
+        let delta = (dx + dy/ratio)/(x*x + y*y/(ratio*ratio))
+        let horizontal = x > 0 ? screen.maxX-start.minX : x < 0 ? start.maxX-screen.minX :
+            2*min(start.midX-screen.minX,screen.maxX-start.midX)
+        let vertical = y > 0 ? screen.maxY-start.minY : y < 0 ? start.maxY-screen.minY :
+            2*min(start.midY-screen.minY,screen.maxY-start.midY)
+        let w = max(minWidth,min(start.width+delta,horizontal,vertical*ratio)).rounded()
+        let h = (w/ratio).rounded()
+        return CGRect(x:start.minX+(start.width-w)*(1-x)/2,
+                      y:start.minY+(start.height-h)*(1-y)/2,width:w,height:h)
+    }
+}

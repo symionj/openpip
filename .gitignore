@@ -1,0 +1,11 @@
+.DS_Store
+*.app/
+*.dSYM/
+.build/
+*.zip
+*.log
+/test/test
+/test/send
+/test/receive
+/test/receiver/id
+/test/preview.png
