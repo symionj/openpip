@@ -47,13 +47,41 @@ enum CaptureError: LocalizedError {
     var errorDescription: String? { "That display is no longer available. Select an area again." }
 }
 
-final class Feed: NSObject, SCStreamOutput, SCStreamDelegate {
+// Frame state is isolated on queue. Stream and activity lifecycle use the main actor.
+final class Feed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     private let renderer: AVSampleBufferVideoRenderer
     private let failure: (Error) -> Void
     private let queue = DispatchQueue(label: "Pinlight.frames", qos: .userInteractive)
     private var paused = false
     private var latest: CMSampleBuffer?
     private var stream: SCStream?
+    private var filter: SCContentFilter?
+    private var activity: NSObjectProtocol?
+    private var refreshTask: Task<Void,Never>?
+    private var lastFrame = 0.0
+    private var lastDisplayed: CMSampleBuffer?
+    private var retryPending = false
+    private var stopped = false
+
+    @MainActor func refresh(force: Bool = false) {
+        refreshTask?.cancel()
+        refreshTask = Task { [weak self] in
+            if !force { try? await Task.sleep(for:.milliseconds(700)) }
+            guard !Task.isCancelled, let self, let stream, let filter else {return}
+            let stale = await withCheckedContinuation { reply in
+                self.queue.async {
+                    let stale = ProcessInfo.processInfo.systemUptime - self.lastFrame > 0.6
+                    if !self.stopped && !self.paused && (stale || force), let frame = self.lastDisplayed {
+                        self.display(frame)
+                    }
+                    reply.resume(returning: stale || force)
+                }
+            }
+            guard stale, !Task.isCancelled, self.stream === stream else {return}
+            // Refresh the same source, even when a new window covers the original.
+            try? await stream.updateContentFilter(filter)
+        }
+    }
     init(_ video: AVSampleBufferDisplayLayer, failure: @escaping (Error) -> Void) {
         renderer = video.sampleBufferRenderer
         self.failure = failure
@@ -72,7 +100,7 @@ final class Feed: NSObject, SCStreamOutput, SCStreamDelegate {
         config.showsCursor = false
         config.capturesAudio = false
         config.minimumFrameInterval = CMTime(value: 1, timescale: 30)
-        config.queueDepth = 3
+        config.queueDepth = 6
         config.ignoreShadowsSingleWindow = true
         config.ignoreGlobalClipSingleWindow = true
         config.scalesToFit = true
@@ -84,26 +112,49 @@ final class Feed: NSObject, SCStreamOutput, SCStreamDelegate {
         let session = SCStream(filter: filter, configuration: config, delegate: self)
         try session.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
         stream = session
+        self.filter = filter
+        activity = ProcessInfo.processInfo.beginActivity(options:[.userInitiatedAllowingIdleSystemSleep],reason:"Rendering a live Pinlight preview")
         try await session.startCapture()
         if stream == nil { try? await session.stopCapture() }
     }
     @MainActor func stop() {
         if let stream { stream.stopCapture(completionHandler: nil) }
         stream = nil
+        filter = nil
+        refreshTask?.cancel()
+        if let activity { ProcessInfo.processInfo.endActivity(activity) }
+        activity = nil
+        queue.async { self.stopped = true; self.latest = nil; self.lastDisplayed = nil }
     }
     func stream(_ stream: SCStream, didStopWithError error: Error) {
         DispatchQueue.main.async { self.failure(error) }
     }
     func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard sample.isValid, sample.imageBuffer != nil,
+        guard !stopped, sample.isValid, sample.imageBuffer != nil,
               let info = (CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary:false) as? [[SCStreamFrameInfo:Any]])?.first,
               info[.status] as? Int == SCFrameStatus.complete.rawValue else { return }
+        lastFrame = ProcessInfo.processInfo.systemUptime
         if paused { latest = sample; return }
         display(sample)
     }
     private func display(_ sample: CMSampleBuffer) {
-        if renderer.requiresFlushToResumeDecoding { renderer.flush() }
-        guard renderer.isReadyForMoreMediaData else { return }
+        if renderer.requiresFlushToResumeDecoding || renderer.status == .failed { renderer.flush() }
+        guard renderer.isReadyForMoreMediaData else {
+            latest = sample
+            if !retryPending {
+                retryPending = true
+                queue.asyncAfter(deadline:.now()+0.08) { [weak self] in
+                    guard let self else {return}
+                    self.retryPending = false
+                    guard !self.stopped, !self.paused, let pending = self.latest else {return}
+                    if !self.renderer.isReadyForMoreMediaData { self.renderer.flush() }
+                    self.display(pending)
+                }
+            }
+            return
+        }
+        latest = nil
+        lastDisplayed = sample
         if let entry = (CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary:true) as? [NSMutableDictionary])?.first {
             entry[kCMSampleAttachmentKey_DisplayImmediately] = true
         }

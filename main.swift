@@ -12,12 +12,18 @@ final class Pinlight: NSObject, NSApplicationDelegate {
     private var fixed = false
     private var paused = false
     private var generation = 0
+    private var detaching = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         icon = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         icon.button?.target = self
         icon.button?.action = #selector(click)
         icon.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        let center = NSWorkspace.shared.notificationCenter
+        for change in [NSWorkspace.didActivateApplicationNotification, NSWorkspace.activeSpaceDidChangeNotification,
+                       NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
+            center.addObserver(self,selector:#selector(workspaceChanged),name:change,object:nil)
+        }
         refresh()
         if CommandLine.arguments.contains("--check-access") {
             print("Screen:",CGPreflightScreenCaptureAccess(),"Control:",AXIsProcessTrusted())
@@ -45,15 +51,21 @@ final class Pinlight: NSObject, NSApplicationDelegate {
 
     private func refresh() {
         icon.button?.image = art(chosen)
-        icon.button?.toolTip = "Pinlight • Click to select an area • Right-click for options"
+        icon.button?.toolTip = "Pinlight • Click to select • Option-click to pin a browser tab • Right-click for options"
     }
 
     @objc private func click() {
         let event = NSApp.currentEvent
         if event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true {
             options()
-        } else { selectArea() }
+        } else if event?.modifierFlags.contains(.option) == true { pinTab() }
+        else { selectArea() }
     }
+    @objc private func workspaceChanged() {
+        guard !paused else {return}
+        feed?.refresh()
+    }
+    @objc private func refreshPreview() { feed?.refresh(force:true) }
     private func options() {
         let menu = NSMenu()
         func add(_ title: String, _ action: Selector? = nil, _ checked: Bool = false) {
@@ -66,8 +78,11 @@ final class Pinlight: NSObject, NSApplicationDelegate {
             add("Screen Recording Settings…", #selector(openPrivacy))
         }
         add("Select Area…", #selector(selectArea))
+        add("Pin Browser Tab in New Window…", #selector(pinTab))
+        menu.items.last?.toolTip = "Option-click Pinlight with a Chrome or Safari tab open. Moves the tab to its own window."
         if feed != nil {
             add(paused ? "Resume Preview" : "Pause Preview", #selector(togglePause))
+            if !paused { add("Refresh Preview", #selector(refreshPreview)) }
             add("Close Preview", #selector(stop))
         }
         menu.addItem(.separator())
@@ -105,6 +120,8 @@ final class Pinlight: NSObject, NSApplicationDelegate {
         alert("Pinlight", """
         Click the menu bar icon and drag a box. Press Esc to cancel.
 
+        To keep a page live, Option-click Pinlight with a Chrome or Safari tab open. Draw inside the new window. Leave that window open and use your other tabs in the original window.
+
         Drag to move. Pull an edge or corner to resize. Double-click to enlarge or restore.
 
         For one window, click the pointer button to control it. Click or scroll inside the preview. Hold Option and drag to move it. Some apps ignore background input. Turn control off to go back to viewing.
@@ -132,29 +149,54 @@ final class Pinlight: NSObject, NSApplicationDelegate {
     }
 
     @objc private func selectArea() {
+        guard !detaching, screenReady() else {return}
+        select(nil)
+    }
+    @objc private func pinTab() {
+        guard !detaching, screenReady() else {return}
+        let browser = NSWorkspace.shared.frontmostApplication
+        detaching = true
+        Task {
+            defer { detaching = false }
+            do {
+                try await Task.sleep(for:.milliseconds(150))
+                let tab = try await BrowserTab.detach(browser)
+                select(tab)
+            } catch {
+                alert("Couldn’t separate this tab",error.localizedDescription)
+            }
+        }
+    }
+    private func screenReady() -> Bool {
         if !CGPreflightScreenCaptureAccess() {
             if requestedAccess {
                 openPrivacy()
-                return
+                return false
             }
             requestedAccess = true
-            guard CGRequestScreenCaptureAccess() else { return }
+            guard CGRequestScreenCaptureAccess() else { return false }
         }
+        return true
+    }
+    private func select(_ tab: BrowserTab?) {
         preview?.hide()
         picker.start { [weak self] screen, box in
             guard let self else { return }
             guard let screen else { self.preview?.show(); return }
             self.stop()
             let token = self.generation
-            let region = Region(screen:screen, box:box, fixed:self.fixed)
-            Task { await self.open(region, token) }
+            let region = Region(screen:screen, box:box, fixed:tab == nil && self.fixed)
+            Task { await self.open(region, token, tab) }
         }
     }
-    private func open(_ region: Region, _ token: Int) async {
+    private func open(_ region: Region, _ token: Int, _ tab: BrowserTab?) async {
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly:true)
             guard generation == token else { return }
             let (filter,crop,area,name,target) = try region.source(content)
+            if let tab, target?.id != tab.window || target?.pid != tab.pid {
+                throw BrowserTab.Problem.selection
+            }
             let panel = Preview(screen:region.screen, selection:region.box,
                 onClose:{ [weak self] in self?.stop() },
                 onPause:{ [weak self] value in self?.pause(value) },
@@ -167,10 +209,13 @@ final class Pinlight: NSObject, NSApplicationDelegate {
             }
             preview = panel
             feed = session
-            label = name
+            label = tab == nil ? name : name + " tab"
             refresh()
             try await session.start(filter, area:area)
-            if generation == token { panel.show() }
+            if generation == token {
+                panel.show()
+                tab?.returnToPreviousWindow()
+            }
         } catch {
             guard generation == token else { return }
             stop()
@@ -181,6 +226,7 @@ final class Pinlight: NSObject, NSApplicationDelegate {
         paused = value
         feed?.pause(value)
         preview?.setPaused(value)
+        if !value { feed?.refresh() }
     }
     @objc private func togglePause() { pause(!paused) }
     @objc private func stop() {
