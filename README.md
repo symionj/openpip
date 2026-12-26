@@ -1,17 +1,22 @@
-# openpip
+<p align="center"><img src="docs/openpip.svg" width="96" alt=""></p>
+<h1 align="center">openpip</h1>
 
-openpip is a Mac menu bar app that keeps part of a window live above your other apps. It runs locally, saves no video, and captures no audio.
+<p align="center"><strong>Interactive picture-in-picture for macOS</strong></p>
 
-[![Multi-PiP demo with Codex and a video pinned over a webpage](docs/demo.jpg)](docs/openpip.mp4)
+Pin parts of multiple windows above your work. Watch a race, type in Codex, and keep your lap dashboard in view. Each pin can move and resize independently, even across desktops.
 
-[Watch the animated Multi-PiP demo](docs/openpip.mp4) · [Build from source](#building) · [Contribute](CONTRIBUTING.md) · [MIT license](LICENSE)
+[![Animated demo of a YouTube race and Codex pinned over a lap dashboard](docs/demo.gif)](docs/openpip.mp4)
+
+[20-second demo with sound](docs/openpip.mp4) · [Still preview](docs/demo.jpg) · [Build from source](#building) · [Contribute](CONTRIBUTING.md) · [MIT license](LICENSE)
 
 ## Quick start
 
-1. On an **Apple silicon Mac** with **macOS 15+** and **Swift 6.2+**, download the source, unzip it and open Terminal in that folder.
+1. On an **Apple silicon Mac** with **macOS 15+** and **Swift 6.2+**, choose **Code → Download ZIP** on GitHub, unzip it and open Terminal in that folder.
 2. Run `./build.sh`, then `open ./openpip.app`. Look for the menu bar icon.
 3. Allow Screen Recording for the preview. Allow Accessibility if you want to click or type through it.
-4. Try a video in a regular browser window. Select just the player and switch to Notes. You can keep watching while you write.
+4. Press **⌘⇧4** or click the menu bar icon. Draw a box around a video player. Repeat with a second window, then switch desktops to see both pins.
+
+openpip runs locally. It saves no video and captures no audio.
 
 **Before accepting a Keep Live restart**, save your work. Choose **Later** to try a pin without restarting apps.
 
@@ -34,10 +39,10 @@ openpip uses the Mac screenshot shortcut while it’s running. Right-click the i
 - A green pointer means you can click and scroll. Click a text field to type. Opening a pin leaves keyboard focus where it was. Escape or clicking elsewhere releases the keyboard.
 - Click the green pointer for **view-only** mode. Drag anywhere to move the pin or double-click to zoom and restore. Click the pointer again to interact. Reconnecting keeps your choice for that pin.
 - Right-click the menu bar icon and choose **Drag Sensitivity**. The setting applies to all pins on the next press and is saved across launches.
-- **Fast** (0.10 seconds), **Balanced** (0.15 seconds, default) and **Deliberate** (0.25 seconds) let you drag right away to select text or scrub video. To move the pin, hold until the mint border and closed hand appear, then drag. Small movements under 6 points are ignored during the wait. The border pulses briefly unless Reduce Motion is on.
+- **Fast** (0.10 seconds), **Balanced** (0.15 seconds, default) and **Deliberate** (0.25 seconds) let you drag right away to select text or scrub video. To move the pin, hold until the closed hand appears, then drag. Small movements under 6 points are ignored during the wait.
 - **Instant** lets you click normally, but dragging moves the pin as soon as you move 4 points. Switch to a timed mode to drag content inside the pin.
 - The dotted handle and Option-drag move the preview immediately in any mode. Double-click the handle to zoom and restore.
-- While moving, the pin shrinks slightly and becomes translucent. Release to restore it. The effect follows Reduce Motion and Reduce Transparency in macOS.
+- As soon as the pin is ready to move, it shrinks to 86% and becomes translucent. Release to restore it. The effect follows Reduce Motion and Reduce Transparency in macOS.
 - Drag an edge or corner to resize. Hover for close and reselect buttons.
 - Right-click the menu bar icon to change icons, refresh, or enable Open at Login.
 
@@ -85,7 +90,6 @@ Run these commands from the repo folder in a Mac desktop session. The tests brie
 - `bash test/spaces/run` starts a separate Chrome profile with the same launch option as the menu, enters a full-screen Space and checks that the source is off the current desktop. It compares the video buffer with the visible preview. It also checks actual clicks and typing after a pause in a background text field, visual feedback, the source window and the display layout. Leave the test in front until it returns. This needs Screen Recording.
 - `bash test/spaces/run --fullscreen-source` puts the test browser itself in full screen, then checks its preview from another desktop. Add `--visual-only` to check the moving picture without sending clicks or typing.
 - `bash test/input/run` checks pointer movement in active Chrome, then covers a test window to verify scrolling, dragging, clicking, typing and focus release. It uses an isolated profile with a local page.
-
 
 ## Known limits
 

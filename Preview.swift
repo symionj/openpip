@@ -411,18 +411,16 @@ private final class PreviewCanvas: NSView {
     private var holdTask: Task<Void, Never>?
     private var grabAnchor: CGPoint?
 
-    private var lifted = false
 
     // Animate only the displayed layer. The window, hit targets and video
     // crop keep their real sizes, with the grabbed point under the pointer.
     private func setLifted(_ moving: Bool, anchor: CGPoint) {
-        guard lifted != moving, let layer else { return }
-        lifted = moving
+        guard let layer else { return }
         let settings = NSWorkspace.shared
         let motion = !settings.accessibilityDisplayShouldReduceMotion
         let fade = !settings.accessibilityDisplayShouldReduceTransparency
         let current = layer.presentation() ?? layer
-        let duration = moving ? 0.19 : 0.17
+        let duration = moving ? 0.09 : 0.12
         let effect = CAAnimationGroup()
         var animations: [CAAnimation] = []
         if motion {
@@ -435,12 +433,10 @@ private final class PreviewCanvas: NSView {
                 transform.m42 = dy * (1 - factor)
                 return NSValue(caTransform3D: transform)
             }
-            let size = CAKeyframeAnimation(keyPath: "transform")
-            size.values = [NSValue(caTransform3D: current.transform),
-                           scale(moving ? 0.92 : 0.998), scale(moving ? 0.95 : 1)]
-            size.keyTimes = [0, 0.65, 1]
-            size.timingFunctions = [CAMediaTimingFunction(name: .easeOut),
-                                    CAMediaTimingFunction(name: .easeInEaseOut)]
+            let size = CABasicAnimation(keyPath: "transform")
+            size.fromValue = NSValue(caTransform3D: current.transform)
+            size.toValue = scale(moving ? 0.86 : 1)
+            size.timingFunction = CAMediaTimingFunction(name: .easeOut)
             size.duration = duration
             animations.append(size)
         }
@@ -466,9 +462,7 @@ private final class PreviewCanvas: NSView {
         if let anchor = grabAnchor {
             setLifted(false, anchor: anchor)
             grabAnchor = nil
-            layer?.removeAnimation(forKey: "grabReady")
             NSCursor.arrow.set()
-            updateOutline()
         }
     }
 
@@ -477,10 +471,6 @@ private final class PreviewCanvas: NSView {
         CATransaction.setDisableActions(true)
         layer?.borderColor = (interactive ? NSColor.systemTeal : NSColor.white.withAlphaComponent(0.22)).cgColor
         layer?.borderWidth = interactive ? (clicked ? 2.5 : 1.5) : 1
-        if grabAnchor != nil {
-            layer?.borderColor = NSColor.systemMint.cgColor
-            layer?.borderWidth = 3
-        }
         CATransaction.commit()
     }
 
@@ -679,16 +669,13 @@ private final class PreviewCanvas: NSView {
     private func beginGrab() {
         guard let down = pendingDown, inputEnabled, window?.isVisible == true else { return }
         pendingDown = nil
-        grabAnchor = down.locationInWindow
-        updateOutline()
+        startMove(at: down.locationInWindow)
+    }
+
+    private func startMove(at anchor: CGPoint) {
+        grabAnchor = anchor
+        setLifted(true, anchor: anchor)
         NSCursor.closedHand.set()
-        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
-        let pulse = CABasicAnimation(keyPath: "borderWidth")
-        pulse.fromValue = 6
-        pulse.toValue = 3
-        pulse.duration = 0.24
-        pulse.timingFunction = CAMediaTimingFunction(name: .easeOut)
-        layer?.add(pulse, forKey: "grabReady")
     }
 
     private func beginSourcePress(_ event: NSEvent) {
@@ -736,7 +723,7 @@ private final class PreviewCanvas: NSView {
         } else {
             // Handle, Option and view-only drags use the same visual path.
             cancelGrab()
-            grabAnchor = event.locationInWindow
+            startMove(at: event.locationInWindow)
         }
     }
     override func mouseDragged(with event:NSEvent) {
@@ -747,7 +734,6 @@ private final class PreviewCanvas: NSView {
             else { beginSourcePress(down) }
         }
         if let anchor = grabAnchor, let w = window {
-            setLifted(true, anchor: anchor)
             let cursor = w.convertPoint(toScreen: event.locationInWindow)
             let before = w.frame.origin
             w.setFrameOrigin(CGPoint(x: cursor.x - anchor.x, y: cursor.y - anchor.y))

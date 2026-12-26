@@ -142,7 +142,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             item.representedObject = mode.rawValue
             item.state = mode == current ? .on : .off
             item.toolTip = mode == .instant ? "Drag to move the pin. Click to interact. Choose a timed mode to drag content." :
-                "Hold until the border lights up to move the pin. Drag sooner to select text or scrub video."
+                "Hold until the hand appears to move the pin. Drag sooner to select text or scrub video."
         }
         menu.addItem(withTitle: "Drag Sensitivity", action: nil, keyEquivalent: "").submenu = sensitivity
         let enabled = livePreferences.enabled
@@ -332,7 +332,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         New pins start interactive when Accessibility is allowed. Click a text field to type. Click the green pointer for view-only mode. Drag a corner to resize.
 
-        Choose Drag Sensitivity in the menu. Hold until the mint border appears to move the pin. In Instant mode, dragging always moves the pin. Choose a timed mode to select text or scrub a video.
+        Choose Drag Sensitivity in the menu. Hold until the hand appears to move the pin. In Instant mode, dragging always moves the pin. Choose a timed mode to select text or scrub a video.
 
         Keep Live starts on for supported apps. openpip asks before restarting any apps. Choose “Review Pending Restarts” to apply a change later.
         """)

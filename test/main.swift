@@ -412,29 +412,28 @@ MainActor.assumeIsolated {
                 for mode in DragSensitivity.allCases {
                     DragSensitivity.current = mode
                     check(DragSensitivity.current == mode, "Preference round trip")
+                    let outline = canvas.layer?.borderWidth
                     canvas.mouseDown(with: event)
                     canvas.mouseDragged(with: dragEvent(.leftMouseDragged, mode == .instant ? 3 : 5))
                     check(pv.frame == original, "Ignore slight movement")
                     if mode != .instant {
                         try await Task.sleep(for: .milliseconds(mode.milliseconds + 45))
-                        check(canvas.layer?.borderWidth == 3, "Ready outline")
+                        check(canvas.layer?.animation(forKey: "pinLift") != nil, "Lift starts before any drag")
+                        check(canvas.layer?.borderWidth == outline, "No ready highlight")
                     }
                     canvas.mouseDragged(with: dragEvent(.leftMouseDragged, -35))
-                    check(canvas.layer?.borderWidth == 3, "Move outline")
-                    if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                        check(canvas.layer?.animation(forKey: "grabReady") != nil, "Ready pulse")
-                    }
+                    check(canvas.layer?.borderWidth == outline && canvas.layer?.animation(forKey: "grabReady") == nil,
+                          "No border flash while moving")
                     try await Task.sleep(for: .milliseconds(255))
                     let moving = canvas.layer!.presentation()!
                     if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                        check(abs(moving.transform.m11 - 0.95) < 0.01, "Pin shrinks while moving")
+                        check(abs(moving.transform.m11 - 0.86) < 0.01, "Pin shrinks while moving")
                     }
                     if !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency {
                         check(abs(moving.opacity - 0.76) < 0.02, "Pin becomes translucent")
                     }
                     check(pv.frame.size == original.size, "Lift preserves geometry")
                     canvas.mouseUp(with: dragEvent(.leftMouseUp, 0))
-                    check(canvas.layer?.animation(forKey: "grabReady") == nil, "Pulse cleared")
                     try await Task.sleep(for: .milliseconds(250))
                     let resting = canvas.layer!.presentation()!
                     check(resting.opacity == 1 && CATransform3DIsIdentity(resting.transform), "Release restores pin")
@@ -448,7 +447,7 @@ MainActor.assumeIsolated {
                     check(corner.downs.count == 1 && corner.ups.count == 1, "Quick click still reaches the source")
                     corner.downs.removeAll()
                     corner.ups.removeAll()
-                    print("PASS", mode.rawValue, "lift, settle, border feedback and click")
+                    print("PASS", mode.rawValue, "immediate lift, no flash, settle and click")
                 }
                 DragSensitivity.current = .balanced
                 canvas.mouseDown(with: event)
