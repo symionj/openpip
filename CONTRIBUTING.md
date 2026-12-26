@@ -20,6 +20,7 @@ Keep capture local. Preserve the selected window checks, stop sending input when
 
 Run these commands from the repo folder in a Mac desktop session. The tests briefly display their own windows.
 
+- `bash test/run --skip-shortcut --bubbles` checks layout, picture changes, bubbles and the minimize shortcut without capturing your screen.
 - `bash test/run` temporarily registers ⌘⇧4 and sends a shortcut event to the test app. Use `bash test/run --skip-shortcut` if another running copy already uses the shortcut. It checks simultaneous pins, independent closing, resizing, zoom, pointer alignment, interrupted drags, dropped connections, closed windows and recovery.
 - `bash test/cross` sends a click and scroll to a separate test window. Check for both click and wheel messages at (23, 140). This test needs permission to send events.
 - `bash test/browser/run` starts an isolated Chrome profile with local test pages, detaches a tab and verifies that its preview changes color behind another window. This needs Screen Recording and Accessibility.
@@ -35,6 +36,6 @@ Run these commands from the repo folder in a Mac desktop session. The tests brie
 - `Preview.swift` draws the pin and handles gestures. `Interaction.swift` maps input to the source.
 - `BrowserTab.swift` and `LiveApp.swift` handle browser tabs and Keep Live.
 
-The internal identifier `local.moonbook.Pinlight` comes from the original name and keeps existing preferences in place. Some test windows use the old name. The app uses Apple system frameworks and needs no API key.
+The internal identifier `local.moonbook.Pinlight` comes from the original name and keeps existing preferences in place. The app uses Apple system frameworks and needs no API key.
 
 Contributions are offered under the [MIT license](LICENSE).

@@ -1,7 +1,7 @@
 #!/bin/bash
 set -eu
 cd "$(dirname "$0")/../.."
-dir=$(mktemp -d /tmp/pinlight-aim.XXXXXX)
+dir=$(mktemp -d /tmp/openpip-aim.XXXXXX)
 trap 'if [ -n "${pid:-}" ]; then kill -TERM "$pid" 2>/dev/null || true; wait "$pid" || true; fi; rm -rf "$dir"' EXIT
 swiftc -target arm64-apple-macos15.0 test/aim/main.swift Interaction.swift Preview.swift PictureActivity.swift Capture.swift PinSession.swift -o "$dir/aim"
 cp test/aim/index.html "$dir/index.html"

@@ -1,8 +1,8 @@
 set -eu
-dir=$(mktemp -d "${TMPDIR:-/tmp}/pinlight-test.XXXXXX")
+dir=$(mktemp -d "${TMPDIR:-/tmp}/openpip-test.XXXXXX")
 swiftc -target arm64-apple-macos15.0 test/browser/main.swift BrowserTab.swift Preview.swift PictureActivity.swift Capture.swift Interaction.swift PinSession.swift -o "$dir/check"
 cd "$dir"
-echo '<title>Original</title><h1>Pinlight test</h1>' > original.html
+echo '<title>Original</title><h1>openpip test</h1>' > original.html
 echo '<title>Live</title><body style="background:lime"><script>setInterval(()=>document.body.style.background=document.body.style.background=="red"?"lime":"red",440)</script></body>' > live.html
 "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --user-data-dir="$dir/profile" --no-first-run --no-default-browser-check --disable-background-networking "file://$PWD/live.html" "file://$PWD/original.html" >test.log 2>&1 &
 pid=$!

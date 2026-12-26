@@ -9,12 +9,12 @@ func wait(_ seconds: Double) async { try? await Task.sleep(for: .seconds(seconds
 @MainActor
 func test() async -> Int32 {
     let folder = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
-    let title = "Pinlight-" + UUID().uuidString
+    let title = "openpip-" + UUID().uuidString
     let page = folder.appendingPathComponent("timer.html")
     let profile = folder.appendingPathComponent("profile")
     let driver = NSWindow(contentRect: CGRect(x: 90, y: 100, width: 500, height: 250),
                           styleMask: [.titled, .resizable], backing: .buffered, defer: false)
-    driver.title = "Pinlight · Verifying another desktop"
+    driver.title = "openpip · Verifying another desktop"
     driver.collectionBehavior = .fullScreenPrimary
     driver.backgroundColor = .darkGray
     driver.isReleasedWhenClosed = false
@@ -35,9 +35,9 @@ func test() async -> Int32 {
         <body><span></span><input><script>
         const field = document.querySelector('input');
         let running = true;
-        field.onclick = () => { running = false; document.title = 'Pinlight click'; };
+        field.onclick = () => { running = false; document.title = 'openpip click'; };
         field.oninput = () => {
-          document.title = 'Pinlight typed ' + field.value;
+          document.title = 'openpip typed ' + field.value;
           if (field.value === 'abcd') field.style.backgroundColor = 'lime';
         };
         function draw(t) {
@@ -51,7 +51,7 @@ func test() async -> Int32 {
         """
         try html.write(to: page, atomically: true, encoding: .utf8)
         let passive = CommandLine.arguments.contains("--passive")
-        let suite = "Pinlight.SpaceTest." + UUID().uuidString
+        let suite = "openpip.SpaceTest." + UUID().uuidString
         let store = UserDefaults(suiteName: suite)!
         defer { store.removePersistentDomain(forName: suite) }
         let prefs = LivePreferences(defaults: store)
@@ -244,9 +244,9 @@ func test() async -> Int32 {
             // Verify delivery inside Chrome, not just the panel's key status.
             window.sendEvent(mouse(.leftMouseDown))
             window.sendEvent(mouse(.leftMouseUp))
-            try await expect("Pinlight click")
+            try await expect("openpip click")
             typeLetter("a", code: 0)
-            try await expect("Pinlight typed a")
+            try await expect("openpip typed a")
             for i in 0..<41 {
                 await wait(0.2)
                 if !window.isKeyWindow {
@@ -256,10 +256,10 @@ func test() async -> Int32 {
             }
             guard !target.onDesktop, session.feed?.acceptsInput == true else { throw Failure.staleInput }
             typeLetter("b", code: 11)
-            try await expect("Pinlight typed ab")
+            try await expect("openpip typed ab")
             typeLetter("c", code: 8)
             typeLetter("d", code: 2)
-            try await expect("Pinlight typed abcd")
+            try await expect("openpip typed abcd")
             var renderedInput = false
             for _ in 0..<10 {
                 await wait(0.12)
@@ -296,7 +296,7 @@ func test() async -> Int32 {
             if owned.isTerminated { break }
             await wait(0.1)
         }
-        if owned.isTerminated && folder.lastPathComponent.hasPrefix("pinlight-spaces.") {
+        if owned.isTerminated && folder.lastPathComponent.hasPrefix("openpip-spaces.") {
             try? FileManager.default.removeItem(at: profile)
         }
     }

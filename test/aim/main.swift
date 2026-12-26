@@ -20,7 +20,7 @@ Task { @MainActor in
     func info() -> [String: Any]? {
         (CGWindowListCopyWindowInfo(.optionAll, 0) as? [[String: Any]])?.first {
             $0["kCGWindowOwnerPID"] as? Int32 == pid && $0["kCGWindowLayer"] as? Int == 0 &&
-            ($0["kCGWindowName"] as? String)?.contains("Pinlight") == true
+            ($0["kCGWindowName"] as? String)?.contains("openpip") == true
         }
     }
     func title() -> String { info()?["kCGWindowName"] as? String ?? "Missing" }
@@ -94,7 +94,7 @@ Task { @MainActor in
         panel.sendEvent(pointer(.leftMouseUp, point))
         for _ in 0..<30 {
             await wait(0.05)
-            if title().hasPrefix("Pinlight Aim \(shot) ") { break }
+            if title().hasPrefix("openpip Aim \(shot) ") { break }
         }
         let parts = title().split(separator: " ")
         guard parts.count >= 4, Int(parts[2]) == shot, let distance = Double(parts[3]) else {
@@ -110,7 +110,7 @@ Task { @MainActor in
 }
 app.run()
 
-// Measure what the user sees independently of Pinlight's coordinate conversion.
+// Measure what the user sees independently of openpip's coordinate conversion.
 func greenCenter(_ image: CGImage, in bounds: CGRect) -> CGPoint? {
     let w = image.width, h = image.height
     guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,

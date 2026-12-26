@@ -111,7 +111,7 @@ func checkZoom(_ window: NSWindow, screen: NSScreen) async throws {
 
 @MainActor
 func checkKeepLive() {
-    let suite = "Pinlight.PreferenceTest." + UUID().uuidString
+    let suite = "openpip.PreferenceTest." + UUID().uuidString
     let defaults = UserDefaults(suiteName: suite)!
     defer { defaults.removePersistentDomain(forName: suite) }
     let prefs = LivePreferences(defaults: defaults)

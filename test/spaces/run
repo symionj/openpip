@@ -1,6 +1,6 @@
 #!/bin/bash
 set -eu
 cd "$(dirname "$0")/../.."
-dir=$(mktemp -d "${TMPDIR:-/tmp}/pinlight-spaces.XXXXXXXX")
+dir=$(mktemp -d "${TMPDIR:-/tmp}/openpip-spaces.XXXXXXXX")
 swiftc -target arm64-apple-macos15.0 test/spaces/main.swift LiveApp.swift Capture.swift Preview.swift PictureActivity.swift Interaction.swift PinSession.swift -o "$dir/check"
 "$dir/check" "$dir" "$@"

@@ -1,7 +1,7 @@
 <!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Pinlight Aim</title>
+<title>openpip Aim</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#0b1018;color:#f2f6ff;font:16px system-ui;user-select:none}
 body,main{height:100dvh}main{display:grid;grid-template-rows:auto 1fr auto}
@@ -21,7 +21,7 @@ button{background:#223147;color:white;border:none;padding:9px 16px;border-radius
 @media(max-width:640px){header,footer{font-size:13px;padding:8px;gap:6px}strong{font-size:16px}#score{order:3;width:100%}}
 </style>
 <main>
-<header><strong><b>◎</b> Pinlight Aim</strong><span id="score"></span><button id="reset">Restart</button></header>
+<header><strong><b>◎</b> openpip Aim</strong><span id="score"></span><button id="reset">Restart</button></header>
 <div id="field"><div id="target"></div><div id="report" hidden></div></div>
 <footer><span id="last"></span><span>Blue = hit &nbsp; Pink = miss</span></footer>
 </main>
@@ -34,7 +34,7 @@ function place(){
   const n=shots.length, hits=shots.filter(s=>s.hit).length
   const mean=k=>shots.reduce((sum,s)=>sum+s[k],0)/Math.max(n,1)
   $('score').textContent=hits+' hits / '+n+' shots   ·   '+(9-n)+' left   ·   Avg. distance '+mean('r').toFixed(1)+' px'
-  document.title='Pinlight Aim '+n+' '+(n?shots[n-1].r.toFixed(2):'0')
+  document.title='openpip Aim '+n+' '+(n?shots[n-1].r.toFixed(2):'0')
   target.hidden=n===route.length
   if(target.hidden){
     report.hidden=false

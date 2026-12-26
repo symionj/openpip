@@ -80,7 +80,11 @@ Screen Recording permission is required for live previews. Accessibility is requ
 
 Command-click and Shift-click currently behave like plain clicks. Right-click menus and separate pop-up windows may be unavailable through a pin. For a custom browser profile, choose **Later** and check your session before restarting. Closing a selection after detaching a tab can leave it in its own window.
 
-## Updating your installed copy
+## Updating from source
+
+For a Git checkout, quit openpip, then run `git pull --ff-only` and `./build.sh && open ./openpip.app` in the project folder. You may need to allow screen access and interaction again. This works without an Apple account.
+
+### Optional signed updates
 
 If you installed openpip in your home folder’s Applications folder, double-click **Update openpip.command** in the updated project folder. It builds the code in that folder, backs up the installed app, and restarts openpip. Open pins close during the restart. It does not download code.
 

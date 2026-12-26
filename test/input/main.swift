@@ -20,7 +20,7 @@ Task { @MainActor in
     func info() -> [String: Any]? {
         (CGWindowListCopyWindowInfo(.optionAll, 0) as? [[String: Any]])?.first {
             $0["kCGWindowOwnerPID"] as? Int32 == pid && $0["kCGWindowLayer"] as? Int == 0 &&
-            ($0["kCGWindowName"] as? String)?.hasPrefix("Pinlight ") == true
+            ($0["kCGWindowName"] as? String)?.hasPrefix("openpip ") == true
         }
     }
     func title() -> String { info()?["kCGWindowName"] as? String ?? "Missing" }
@@ -45,7 +45,7 @@ Task { @MainActor in
     let cover = NSWindow(contentRect: CGRect(x: f.minX, y: CGDisplayBounds(CGMainDisplayID()).height - f.maxY,
                                             width: f.width, height: f.height),
                          styleMask: [.titled], backing: .buffered, defer: false)
-    cover.title = "Pinlight • Testing a covered text field"
+    cover.title = "openpip • Testing a covered text field"
     check(target.onDesktop && AXIsProcessTrusted(), "Visible test window and access")
     let selection = CGRect(x: f.width - 240, y: f.height - 360, width: 240, height: 360)
     let preview = Preview(screen: NSScreen.main!, selection: selection, onClose: {}, onReselect: {})
@@ -149,7 +149,7 @@ Task { @MainActor in
           "Idle field keeps focus and outline")
     typeKey("a", 0)
     await wait(0.3)
-    check(title() == "Pinlight Typed a", "Typing reaches the test field")
+    check(title() == "openpip Typed a", "Typing reaches the test field")
     button.performClick(nil)
     check(!panel.canBecomeKey && !panel.isKeyWindow && button.state == .off &&
           canvas.layer?.borderColor != selectedColor, "Toggle off releases keyboard and clears outline")
@@ -157,7 +157,7 @@ Task { @MainActor in
     wheel(start)
     typeKey("b", 11)
     await wait(0.25)
-    check(title() == "Pinlight Typed a", "Typing, hover and wheel stay off")
+    check(title() == "openpip Typed a", "Typing, hover and wheel stay off")
     button.performClick(nil)
     panel.sendEvent(pointer(.leftMouseDown, start))
     panel.sendEvent(pointer(.leftMouseUp, start))
