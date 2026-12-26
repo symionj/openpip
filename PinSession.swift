@@ -4,6 +4,7 @@ import ScreenCaptureKit
 /// One source and its preview. Reconnect only to the window the user selected.
 @MainActor
 final class PinSession {
+    let id: UUID
     let panel: Preview
     let target: WindowTarget
     let name: String
@@ -23,7 +24,8 @@ final class PinSession {
         return SCStreamError.Code(rawValue: failure.code)
     }
 
-    init(panel: Preview, target: WindowTarget, name: String, filter: SCContentFilter) {
+    init(id: UUID = UUID(), panel: Preview, target: WindowTarget, name: String, filter: SCContentFilter) {
+        self.id = id
         self.panel = panel
         self.target = target
         self.name = name

@@ -3,11 +3,11 @@ import ScreenCaptureKit
 import ServiceManagement
 
 @MainActor
-final class Pinlight: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate {
     private var icon: NSStatusItem!
     private let picker = Picker()
     private let shortcut = AreaShortcut()
-    private var pin: PinSession?
+    private var pins: [PinSession] = []
     private var pending: PinSession?
     private var generation = 0
     private var detaching = false
@@ -54,7 +54,7 @@ final class Pinlight: NSObject, NSApplicationDelegate {
         } else {
             enableShortcut()
             if !shortcut.registered {
-                alert("⌘⇧4 is in use", "Check Keyboard → Keyboard Shortcuts → Screenshots in System Settings, or free the shortcut in another app. You can still click Pinlight to select an area.")
+                alert("⌘⇧4 is in use", "Check Keyboard → Keyboard Shortcuts → Screenshots in System Settings, or free the shortcut in another app. You can still click openpip to select an area.")
                 return
             }
         }
@@ -66,12 +66,12 @@ final class Pinlight: NSObject, NSApplicationDelegate {
     private var chosen: String { UserDefaults.standard.string(forKey: "MenuIcon") ?? "Focus" }
 
     private func art(_ name: String) -> NSImage? {
-        let fallback = NSImage(systemSymbolName: pin == nil ? "pip" : "pip.fill", accessibilityDescription: "Pinlight")
+        let fallback = NSImage(systemSymbolName: pins.isEmpty ? "pip" : "pip.fill", accessibilityDescription: "openpip")
         guard name != "Original", let url = Bundle.main.url(forResource: name + "@2x", withExtension: "png"),
               let image = NSImage(contentsOf: url) else { return fallback }
         image.size = NSSize(width:18,height:18)
         image.isTemplate = true
-        image.accessibilityDescription = "Pinlight"
+        image.accessibilityDescription = "openpip"
         return image
     }
 
@@ -83,7 +83,7 @@ final class Pinlight: NSObject, NSApplicationDelegate {
     private func refresh() {
         icon.button?.image = art(chosen)
         let key = shortcut.registered ? " or press ⌘⇧4" : ""
-        icon.button?.toolTip = "Pinlight • Click" + key + " to select • Right-click for options"
+        icon.button?.toolTip = "openpip • Click" + key + " to select • Right-click for options"
     }
 
     @objc private func click() {
@@ -94,9 +94,25 @@ final class Pinlight: NSObject, NSApplicationDelegate {
         else { selectArea() }
     }
     @objc private func workspaceChanged() {
-        pin?.refresh()
+        for pin in pins { pin.refresh() }
     }
-    @objc private func refreshPreview() { pin?.refresh(force:true) }
+    private func selectedPin(_ item: NSMenuItem) -> PinSession? {
+        guard let id = item.representedObject as? UUID else { return nil }
+        return pins.first { $0.id == id }
+    }
+    @objc private func refreshPreview(_ item: NSMenuItem) { selectedPin(item)?.refresh(force: true) }
+    @objc private func bringForward(_ item: NSMenuItem) { selectedPin(item)?.panel.bringForward() }
+    @objc private func closePreview(_ item: NSMenuItem) {
+        if let pin = selectedPin(item) { close(pin.id) }
+    }
+    @objc private func reselectPreview(_ item: NSMenuItem) { selectedPin(item)?.panel.reselect() }
+
+    @objc private func chooseDragSensitivity(_ sender: NSMenuItem) {
+        guard let name = sender.representedObject as? String,
+              let mode = DragSensitivity(rawValue: name) else { return }
+        DragSensitivity.current = mode
+    }
+
     private func options() {
         let menu = NSMenu()
         func add(_ title: String, _ action: Selector? = nil, _ checked: Bool = false) {
@@ -104,24 +120,37 @@ final class Pinlight: NSObject, NSApplicationDelegate {
             item.target = self
             item.state = checked ? .on : .off
         }
-        add(pin.map { "Pinlight · " + $0.name } ?? "Pinlight")
+        add(pins.isEmpty ? "openpip" : "openpip · \(pins.count) " + (pins.count == 1 ? "pin" : "pins"))
         if !CGPreflightScreenCaptureAccess() {
             add("Screen Recording Settings…", #selector(openPrivacy))
         }
-        add("Select Area…", #selector(selectArea))
+        add(pins.isEmpty ? "Select Area…" : "Add Pin…", #selector(selectArea))
         if shortcut.registered {
             menu.items.last?.keyEquivalent = "4"
             menu.items.last?.keyEquivalentModifierMask = [.command, .shift]
         }
         add("Pin Browser Tab in New Window…", #selector(pinTab))
-        menu.items.last?.toolTip = "Option-click Pinlight with a Chrome or Safari tab open. Moves the tab to its own window."
+        menu.items.last?.toolTip = "Option-click openpip with a Chrome or Safari tab open. Moves the tab to its own window."
         menu.addItem(.separator())
+        let sensitivity = NSMenu()
+        let current = DragSensitivity.current
+        for mode in DragSensitivity.allCases {
+            let timing = mode == .instant ? "No hold" : "\(mode.milliseconds) ms"
+            let item = sensitivity.addItem(withTitle: "\(mode.rawValue) · \(timing)",
+                                           action: #selector(chooseDragSensitivity(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = mode.rawValue
+            item.state = mode == current ? .on : .off
+            item.toolTip = mode == .instant ? "Drag to move the pin. Click to interact. Choose a timed mode to drag content." :
+                "Hold until the border lights up to move the pin. Drag sooner to select text or scrub video."
+        }
+        menu.addItem(withTitle: "Drag Sensitivity", action: nil, keyEquivalent: "").submenu = sensitivity
         let enabled = livePreferences.enabled
         if launching {
             add("Applying Keep Live…")
         } else {
             add("Keep Live", #selector(toggleLive), enabled)
-            menu.items.last?.toolTip = "Keeps every pin updating. Pinlight asks before restarting compatible apps."
+            menu.items.last?.toolTip = "Keeps every pin updating. openpip asks before restarting compatible apps."
             let plan = LiveApp.plan(enabled: enabled)
             if !plan.restarts.isEmpty {
                 add("Review Pending Restarts…", #selector(reviewLive))
@@ -130,16 +159,24 @@ final class Pinlight: NSObject, NSApplicationDelegate {
             }
         }
         menu.addItem(.separator())
-        if pin != nil {
-            if checkingPicture {
-                add("Checking Picture…")
-            } else {
-                add("Check for Picture Changes", #selector(checkPicture))
+        for (index, pin) in pins.enumerated() {
+            let sub = NSMenu()
+            menu.addItem(withTitle: "\(index + 1) · \(pin.name)", action: nil, keyEquivalent: "").submenu = sub
+            func command(_ title: String, _ action: Selector?) {
+                let item = sub.addItem(withTitle: title, action: action, keyEquivalent: "")
+                item.target = self
+                item.representedObject = pin.id
             }
-            add("Refresh Preview", #selector(refreshPreview))
-            add("Close Preview", #selector(stop))
+            command("Bring to Front", #selector(bringForward(_:)))
+            command("Reselect Area…", #selector(reselectPreview(_:)))
+            command("Refresh Preview", #selector(refreshPreview(_:)))
+            if checkingPicture { command("Checking Picture…", nil) }
+            else { command("Check for Picture Changes", #selector(checkPicture(_:))) }
+            sub.addItem(.separator())
+            command("Close Preview", #selector(closePreview(_:)))
         }
-        menu.addItem(.separator())
+        if pins.count > 1 { add("Close All Pins", #selector(stop)) }
+        if !pins.isEmpty { menu.addItem(.separator()) }
         let icons = NSMenu()
         for name in styles {
             let item = icons.addItem(withTitle:name, action:#selector(choose(_:)), keyEquivalent:"")
@@ -149,21 +186,21 @@ final class Pinlight: NSObject, NSApplicationDelegate {
         }
         menu.addItem(withTitle:"Menu Bar Icon", action:nil, keyEquivalent:"").submenu = icons
         let conflict = !shortcut.registered && !UserDefaults.standard.bool(forKey:"ShortcutDisabled")
-        add(conflict ? "⌘⇧4 in use · Try again" : "Use ⌘⇧4 for Pinlight", #selector(toggleShortcut), shortcut.registered)
+        add(conflict ? "⌘⇧4 in use · Try again" : "Use ⌘⇧4 for openpip", #selector(toggleShortcut), shortcut.registered)
         menu.items.last?.toolTip = shortcut.registered
             ? "Turn off to return ⌘⇧4 to Mac screenshots."
-            : "Use ⌘⇧4 for area selection while Pinlight is running."
+            : "Use ⌘⇧4 for area selection while openpip is running."
         add("Open at Login", #selector(login), SMAppService.mainApp.status == .enabled)
-        add("How to Use Pinlight", #selector(help))
+        add("How to Use openpip", #selector(help))
         menu.addItem(.separator())
-        add("Quit Pinlight", #selector(quit))
+        add("Quit openpip", #selector(quit))
         if let button = icon.button {
             menu.popUp(positioning:nil, at:NSPoint(x:0,y:button.bounds.maxY+4), in:button)
         }
     }
 
-    @objc private func checkPicture() {
-        guard !checkingPicture, let session = pin else { return }
+    @objc private func checkPicture(_ item: NSMenuItem) {
+        guard !checkingPicture, let session = selectedPin(item) else { return }
         checkingPicture = true
         Task {
             defer { checkingPicture = false }
@@ -172,7 +209,7 @@ final class Pinlight: NSObject, NSApplicationDelegate {
             var away = true
             for _ in 0..<16 {
                 try? await Task.sleep(for: .milliseconds(160))
-                guard pin === session else { return }
+                guard pins.contains(where: { $0 === session }) else { return }
                 guard let state = session.target.state, session.feed != nil else { break }
                 away = away && !state.onDesktop
                 let video = session.panel.video
@@ -238,9 +275,9 @@ final class Pinlight: NSObject, NSApplicationDelegate {
         let prompt = NSAlert()
         prompt.messageText = enabled ? "Restart apps to use Keep Live?" : "Restart apps to turn off Keep Live?"
         let names = plan.restarts.map { $0.app.name }.joined(separator: ", ")
-        var message = "Pinlight will close and reopen these apps — " + names + ".\n\nSave your work first. Unsaved changes and private tabs may be lost."
+        var message = "openpip will close and reopen these apps — " + names + ".\n\nSave your work first. Unsaved changes and private tabs may be lost."
         if plan.restarts.contains(where: { $0.app.browser }) {
-            message += " Pinlight will ask browsers to restore tabs."
+            message += " openpip will ask browsers to restore tabs."
         }
         if enabled { message += "\n\nKeeping windows live on other desktops can use more battery." }
         message += "\n\nChoose Later to save the setting without closing any apps." + skipped
@@ -266,7 +303,7 @@ final class Pinlight: NSObject, NSApplicationDelegate {
                 do {
                     let opened = try await restart.app.start(restarting: restart.process, keepLive: enabled)
                     offered.insert(opened)
-                    if pin?.target.pid == restart.process.processIdentifier { stop() }
+                    for pin in pins where pin.target.pid == restart.process.processIdentifier { close(pin.id) }
                     if LiveApp.mode(pid: opened.processIdentifier) != enabled {
                         errors.append(restart.app.name + " — couldn’t confirm the new setting.")
                     }
@@ -291,13 +328,13 @@ final class Pinlight: NSObject, NSApplicationDelegate {
     }
     @objc private func help() {
         alert("How to pin an area", """
-        \(shortcut.registered ? "Press ⌘⇧4 or click Pinlight." : "Click Pinlight in the menu bar.") Drag a box to pin an area. Esc cancels.
+        \(shortcut.registered ? "Press ⌘⇧4 or click openpip." : "Click openpip in the menu bar.") Draw a box for each new pin. Use the viewfinder on a pin to replace just that one. Esc cancels.
 
         New pins start interactive when Accessibility is allowed. Click a text field to type. Click the green pointer for view-only mode. Drag a corner to resize.
 
-        While interacting, hold still until the hand appears, then drag to move the pin. Drag right away to select text or scrub a video. Option-drag moves the pin instantly.
+        Choose Drag Sensitivity in the menu. Hold until the mint border appears to move the pin. In Instant mode, dragging always moves the pin. Choose a timed mode to select text or scrub a video.
 
-        Keep Live starts on for supported apps. Pinlight asks before restarting any apps. Choose “Review Pending Restarts” to apply a change later.
+        Keep Live starts on for supported apps. openpip asks before restarting any apps. Choose “Review Pending Restarts” to apply a change later.
         """)
     }
 
@@ -347,22 +384,23 @@ final class Pinlight: NSObject, NSApplicationDelegate {
         }
         return true
     }
-    private func select(_ tab: BrowserTab?) {
+    private func select(_ tab: BrowserTab?, replacing oldID: UUID? = nil) {
         guard !picker.isActive else { return }
         generation += 1
         let token = generation
         pending?.close()
         pending = nil
-        pin?.panel.hide()
+        for pin in pins { pin.panel.hide() }
         picker.start { [weak self] screen, box in
             guard let self, token == self.generation else { return }
-            guard let screen else { self.pin?.panel.show(); return }
+            for pin in self.pins { pin.panel.show() }
+            guard let screen else { return }
             let region = Region(screen:screen, box:box, fixed:false)
-            Task { await self.open(region, token, tab) }
+            Task { await self.open(region, token, tab, replacing: oldID) }
         }
     }
 
-    private func open(_ region: Region, _ token: Int, _ tab: BrowserTab?) async {
+    private func open(_ region: Region, _ token: Int, _ tab: BrowserTab?, replacing oldID: UUID?) async {
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly:true)
             guard generation == token else { return }
@@ -371,23 +409,32 @@ final class Pinlight: NSObject, NSApplicationDelegate {
                 throw BrowserTab.Problem.selection
             }
             guard let target else { throw CaptureError.window }
-            let panel = Preview(screen:region.screen, selection:region.box,
-                onClose:{ [weak self] in self?.stop() },
-                onReselect:{ [weak self] in self?.selectArea() })
+            let id = UUID()
+            let occupied = pins.filter { $0.id != oldID }.map { $0.panel.frame }
+            let panel = Preview(screen: region.screen, selection: region.box, avoiding: occupied,
+                onClose: { [weak self] in self?.close(id) },
+                onReselect: { [weak self] in
+                    guard let self, !self.detaching, !self.picker.isActive,
+                          self.pins.contains(where: { $0.id == id }), self.screenReady() else { return }
+                    self.select(nil, replacing: id)
+                })
             panel.setCrop(crop)
-            let candidate = PinSession(panel:panel, target:target, name:tab == nil ? name : name + " tab", filter:filter)
+            let candidate = PinSession(id: id, panel:panel, target:target, name:tab == nil ? name : name + " tab", filter:filter)
             candidate.keepLive = { [weak self] in self?.livePreferences.enabled == true }
             pending = candidate
-            candidate.onUserStop = { [weak self, weak candidate] in
-                guard let self, let candidate, self.pin === candidate else { return }
-                self.stop()
-            }
+            candidate.onUserStop = { [weak self] in self?.close(id) }
             try await candidate.connect()
             guard generation == token, pending === candidate else { candidate.close(); return }
             guard candidate.feed != nil else { throw CaptureError.noPicture }
             pending = nil
-            pin?.close()
-            pin = candidate
+            if let oldID {
+                // A closed pin must not reappear if its replacement was still loading.
+                guard let index = pins.firstIndex(where: { $0.id == oldID }) else { candidate.close(); return }
+                pins[index].close()
+                pins[index] = candidate
+            } else {
+                pins.append(candidate)
+            }
             refresh()
             panel.show()
             tab?.returnToPreviousWindow()
@@ -395,18 +442,22 @@ final class Pinlight: NSObject, NSApplicationDelegate {
             guard generation == token else { return }
             pending?.close()
             pending = nil
-            pin?.panel.show()
             if error is CancellationError { return }
             alert("Couldn’t pin that area", error.localizedDescription, settings: !CGPreflightScreenCaptureAccess())
         }
+    }
+    private func close(_ id: UUID) {
+        guard let index = pins.firstIndex(where: { $0.id == id }) else { return }
+        pins.remove(at: index).close()
+        refresh()
     }
     @objc private func stop() {
         generation += 1
         picker.cancel()
         pending?.close()
         pending = nil
-        pin?.close()
-        pin = nil
+        for pin in pins { pin.close() }
+        pins.removeAll()
         refresh()
     }
     func applicationWillTerminate(_ notification: Notification) { shortcut.stop(); stop() }
@@ -414,7 +465,7 @@ final class Pinlight: NSObject, NSApplicationDelegate {
 
 MainActor.assumeIsolated {
 let app = NSApplication.shared
-let delegate = Pinlight()
+let delegate = AppDelegate()
 app.delegate = delegate
 app.setActivationPolicy(.accessory)
 withExtendedLifetime(delegate) { app.run() }

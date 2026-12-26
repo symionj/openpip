@@ -83,6 +83,30 @@ func checkZoom(_ window: NSWindow, screen: NSScreen) async throws {
     }
     window.setFrame(original, display: true)
     print("PASS zoom restores size and position, including at screen edges")
+    let canvas = window.contentView!
+    let point = handle.convert(CGPoint(x: handle.bounds.midX, y: handle.bounds.midY), to: nil)
+    let delta: CGFloat = original.midX > screen.visibleFrame.midX ? -22 : 22
+    func event(_ type: NSEvent.EventType, _ dx: CGFloat) -> NSEvent {
+        NSEvent.mouseEvent(with: type, location: CGPoint(x: point.x + dx, y: point.y),
+            modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+    }
+    handle.mouseDown(with: event(.leftMouseDown, 0))
+    handle.mouseDragged(with: event(.leftMouseDragged, delta))
+    try await Task.sleep(for: .milliseconds(270))
+    let layer = canvas.layer!
+    let t = layer.presentation()!.transform
+    let x = point.x - canvas.bounds.width * layer.anchorPoint.x
+    let y = point.y - canvas.bounds.height * layer.anchorPoint.y
+    check(abs(x * t.m11 + t.m41 - x) < 0.1 && abs(y * t.m22 + t.m42 - y) < 0.1,
+          "Dotted handle stays under the pointer")
+    check(abs(window.frame.minX - original.minX - delta) < 1, "Handle moves the pin")
+    handle.mouseUp(with: event(.leftMouseUp, 0))
+    try await Task.sleep(for: .milliseconds(260))
+    check(layer.presentation()!.opacity == 1 && CATransform3DIsIdentity(layer.presentation()!.transform),
+          "Handle release restores appearance")
+    window.setFrame(original, display: true)
+    print("PASS off-center handle drag stays anchored and settles")
 }
 
 @MainActor
@@ -251,6 +275,30 @@ MainActor.assumeIsolated {
             panel.show()
             try await Task.sleep(for: .milliseconds(500))
             check(pv.frame == frameBefore && win.frame == sourceBefore, "Stable preview and source")
+            // Two independent previews of different regions of the same window.
+            let otherBox = CGRect(origin: win.frame.origin, size: CGSize(width: 180, height: 120))
+            let other = Preview(screen: s, selection: otherBox, avoiding: [panel.frame],
+                                onClose: {}, onReselect: {})
+            other.setCrop(Region.crop(Region.topLeft(otherBox, in: win.frame),
+                                      in: CGRect(origin: .zero, size: win.frame.size)))
+            let peer = PinSession(panel: other, target: session.target, name: "Other",
+                                  filter: SCContentFilter(desktopIndependentWindow: w))
+            let firstFeed = session.feed
+            try await peer.connect()
+            other.show()
+            try await Task.sleep(for: .milliseconds(250))
+            check(peer.id != session.id && peer.feed !== firstFeed && other.video.isReadyForDisplay &&
+                  panel.video.isReadyForDisplay && pv.isVisible, "Two independent previews")
+            check(!other.frame.intersects(panel.frame), "New pin avoids the first pin")
+            other.hide()
+            panel.hide()
+            panel.show()
+            other.show()
+            peer.close()
+            try await Task.sleep(for: .milliseconds(250))
+            check(pv.isVisible && panel.frame == frameBefore && peer.feed == nil &&
+                  session.feed === firstFeed && panel.video.isReadyForDisplay, "Closing one pin leaves its peer live")
+            print("PASS independent live pins, placement and isolated close")
             let after = try await SCShareableContent.currentProcess
             let sw = after.windows.first { Int($0.windowID) == pv.windowNumber }!
             let conf = SCStreamConfiguration()
@@ -357,24 +405,54 @@ MainActor.assumeIsolated {
                         context: nil, eventNumber: 3, clickCount: 1, pressure: 1)!
                 }
                 let original = pv.frame
+                let prior = UserDefaults.standard.object(forKey: "DragSensitivity")
+                defer { UserDefaults.standard.set(prior, forKey: "DragSensitivity") }
+                UserDefaults.standard.removeObject(forKey: "DragSensitivity")
+                check(DragSensitivity.current == .balanced, "Balanced default")
+                for mode in DragSensitivity.allCases {
+                    DragSensitivity.current = mode
+                    check(DragSensitivity.current == mode, "Preference round trip")
+                    canvas.mouseDown(with: event)
+                    canvas.mouseDragged(with: dragEvent(.leftMouseDragged, mode == .instant ? 3 : 5))
+                    check(pv.frame == original, "Ignore slight movement")
+                    if mode != .instant {
+                        try await Task.sleep(for: .milliseconds(mode.milliseconds + 45))
+                        check(canvas.layer?.borderWidth == 3, "Ready outline")
+                    }
+                    canvas.mouseDragged(with: dragEvent(.leftMouseDragged, -35))
+                    check(canvas.layer?.borderWidth == 3, "Move outline")
+                    if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                        check(canvas.layer?.animation(forKey: "grabReady") != nil, "Ready pulse")
+                    }
+                    try await Task.sleep(for: .milliseconds(255))
+                    let moving = canvas.layer!.presentation()!
+                    if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                        check(abs(moving.transform.m11 - 0.95) < 0.01, "Pin shrinks while moving")
+                    }
+                    if !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency {
+                        check(abs(moving.opacity - 0.76) < 0.02, "Pin becomes translucent")
+                    }
+                    check(pv.frame.size == original.size, "Lift preserves geometry")
+                    canvas.mouseUp(with: dragEvent(.leftMouseUp, 0))
+                    check(canvas.layer?.animation(forKey: "grabReady") == nil, "Pulse cleared")
+                    try await Task.sleep(for: .milliseconds(250))
+                    let resting = canvas.layer!.presentation()!
+                    check(resting.opacity == 1 && CATransform3DIsIdentity(resting.transform), "Release restores pin")
+                    check(abs(pv.frame.minX - original.minX + 35) < 1 && toggle.state == .on, "Move the pin")
+                    check(corner.downs.isEmpty && corner.ups.isEmpty, "Moving the pin never clicks the source")
+                    pv.setFrame(original, display: true)
+                    canvas.mouseDown(with: event)
+                    try await Task.sleep(for: .milliseconds(max(50, mode.milliseconds - 45)))
+                    canvas.mouseUp(with: dragEvent(.leftMouseUp, 0))
+                    try await Task.sleep(for: .milliseconds(200))
+                    check(corner.downs.count == 1 && corner.ups.count == 1, "Quick click still reaches the source")
+                    corner.downs.removeAll()
+                    corner.ups.removeAll()
+                    print("PASS", mode.rawValue, "lift, settle, border feedback and click")
+                }
+                DragSensitivity.current = .balanced
                 canvas.mouseDown(with: event)
-                canvas.mouseDragged(with: dragEvent(.leftMouseDragged, 2))
-                try await Task.sleep(for: .milliseconds(160))
-                canvas.mouseDragged(with: dragEvent(.leftMouseDragged, -35))
-                canvas.mouseUp(with: dragEvent(.leftMouseUp, 0))
-                try await Task.sleep(for: .milliseconds(100))
-                check(abs(pv.frame.minX - original.minX + 35) < 1 && toggle.state == .on, "Hold moves the pin")
-                check(corner.downs.isEmpty && corner.ups.isEmpty, "Moving the pin never clicks the source")
-                pv.setFrame(original, display: true)
-                canvas.mouseDown(with: event)
-                canvas.mouseUp(with: dragEvent(.leftMouseUp, 0))
-                try await Task.sleep(for: .milliseconds(200))
-                check(corner.downs.count == 1 && corner.ups.count == 1, "Quick click still reaches the source")
-                corner.downs.removeAll()
-                corner.ups.removeAll()
-                print("PASS hold to move, no accidental clicks, quick click forwarded")
-                canvas.mouseDown(with: event)
-                canvas.mouseDragged(with: dragEvent(.leftMouseDragged, 8))
+                canvas.mouseDragged(with: dragEvent(.leftMouseDragged, 6))
                 canvas.mouseDragged(with: dragEvent(.leftMouseDragged, 0))
                 for _ in 0..<40 {
                     if !corner.downs.isEmpty { break }

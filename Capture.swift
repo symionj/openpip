@@ -115,7 +115,7 @@ final class Feed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
     @MainActor private weak var preview: Preview?
     private var lastCapture: CapturedWindow?
     private let failure: (Error) -> Void
-    private let queue = DispatchQueue(label: "Pinlight.frames", qos: .userInteractive)
+    private let queue = DispatchQueue(label: "openpip.frames", qos: .userInteractive)
     private var latest: (sample: CMSampleBuffer, snapshot: Bool)?
     private var stream: SCStream?
     private var filter: SCContentFilter?
@@ -206,7 +206,7 @@ final class Feed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
         try session.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
         stream = session
         self.filter = filter
-        activity = ProcessInfo.processInfo.beginActivity(options:[.userInitiatedAllowingIdleSystemSleep],reason:"Rendering a live Pinlight preview")
+        activity = ProcessInfo.processInfo.beginActivity(options:[.userInitiatedAllowingIdleSystemSleep],reason:"Rendering a live openpip preview")
         try await session.startCapture()
         guard stream != nil else {try? await session.stopCapture();return}
         configuration = config

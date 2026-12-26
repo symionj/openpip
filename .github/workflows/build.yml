@@ -1,0 +1,17 @@
+name: macOS build
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check tools and metadata
+        run: |
+          swiftc --version
+          plutil -lint Info.plist
+      - name: Build and verify the local signature
+        run: ./build.sh

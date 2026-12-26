@@ -123,9 +123,9 @@ struct LiveApp {
         case changed, stayedOpen, multiple
         var errorDescription: String? {
             switch self {
-            case .changed: return "The app changed while Pinlight was waiting. Try again from the menu."
-            case .stayedOpen: return "The app is still running. Save your work and quit it normally, then start it from Pinlight."
-            case .multiple: return "More than one copy is running. Quit them normally, then start the app from Pinlight."
+            case .changed: return "The app changed while openpip was waiting. Try again from the menu."
+            case .stayedOpen: return "The app is still running. Save your work and quit it normally, then start it from openpip."
+            case .multiple: return "More than one copy is running. Quit them normally, then start the app from openpip."
             }
         }
     }

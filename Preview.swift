@@ -1,6 +1,26 @@
 import AppKit
 import AVFoundation
 
+enum DragSensitivity: String, CaseIterable {
+    case instant = "Instant", fast = "Fast", balanced = "Balanced", deliberate = "Deliberate"
+
+    var movementThreshold: CGFloat { self == .instant ? 4 : 6 }
+
+    var milliseconds: Int {
+        switch self {
+        case .instant: return 0
+        case .fast: return 100
+        case .balanced: return 150
+        case .deliberate: return 250
+        }
+    }
+
+    static var current: Self {
+        get { Self(rawValue: UserDefaults.standard.string(forKey: "DragSensitivity") ?? "") ?? .balanced }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: "DragSensitivity") }
+    }
+}
+
 // ScreenCaptureKit can pad the right and bottom of a frame after a resize.
 // These rectangles use a top-left origin, measured as fractions of the image.
 struct CapturedWindow: Equatable {
@@ -65,24 +85,38 @@ final class Preview {
     }
     var sourceAway: Bool { canvas.sourceAway }
 
-    init(screen: NSScreen, selection: CGRect, onClose: @escaping () -> Void,
+    var frame: CGRect { panel.frame }
+    func bringForward() { panel.orderFrontRegardless() }
+
+    init(screen: NSScreen, selection: CGRect, avoiding occupied: [CGRect] = [], onClose: @escaping () -> Void,
          onReselect: @escaping () -> Void) {
         let area = screen.visibleFrame.insetBy(dx: 20, dy: 20)
         let ratio = min(6, max(0.35, selection.width / max(selection.height, 1)))
         let minWidth = max(178, 84 * ratio)
         let width = max(minWidth, min(max(320, selection.width), 460, area.width * 0.55, area.height * 0.58 * ratio))
         let size = NSSize(width: width, height: width / ratio)
-        let corners = [
-            NSPoint(x: area.maxX - width, y: area.maxY - size.height),
-            NSPoint(x: area.maxX - width, y: area.minY),
-            NSPoint(x: area.minX, y: area.maxY - size.height),
-            NSPoint(x: area.minX, y: area.minY)
-        ]
-        func overlap(_ origin: NSPoint) -> CGFloat {
-            let intersection = NSRect(origin: origin, size: size).intersection(selection)
-            return intersection.width * intersection.height
+        // Try corners and positions alongside existing pins. Prefer a clear
+        // spot, then minimize coverage of the area just selected.
+        var xs = [area.maxX - width, area.minX]
+        var ys = [area.maxY - size.height, area.minY]
+        let obstacles = occupied.filter { $0.intersects(area) }.map { $0.insetBy(dx: -12, dy: -12) }
+        for rect in obstacles {
+            xs += [rect.minX - width, rect.maxX].filter { $0 >= area.minX && $0 + width <= area.maxX }
+            ys += [rect.minY - size.height, rect.maxY].filter { $0 >= area.minY && $0 + size.height <= area.maxY }
         }
-        let origin = corners.min { overlap($0) < overlap($1) } ?? area.origin
+        var origin = area.origin
+        var best = (CGFloat.infinity, CGFloat.infinity)
+        for x in xs {
+            for y in ys {
+                let frame = CGRect(origin: CGPoint(x: x, y: y), size: size)
+                func overlap(_ other: CGRect) -> CGFloat {
+                    let intersection = frame.intersection(other)
+                    return intersection.width * intersection.height
+                }
+                let score = (obstacles.reduce(CGFloat.zero) { $0 + overlap($1) }, overlap(selection))
+                if score < best { best = score; origin = frame.origin }
+            }
+        }
         panel = InputPanel(contentRect: NSRect(origin: origin, size: size),
                         styleMask: [.borderless, .nonactivatingPanel],
                         backing: .buffered, defer: false)
@@ -165,6 +199,12 @@ private final class Handle: NSView {
     override func resetCursorRects() {addCursorRect(bounds,cursor:.openHand)}
     override func mouseDown(with event:NSEvent) {
         (window?.contentView as? PreviewCanvas)?.moveOrZoom(event)
+    }
+    override func mouseDragged(with event: NSEvent) {
+        (window?.contentView as? PreviewCanvas)?.mouseDragged(with: event)
+    }
+    override func mouseUp(with event: NSEvent) {
+        (window?.contentView as? PreviewCanvas)?.mouseUp(with: event)
     }
     override func draw(_ dirtyRect:NSRect) {
         NSColor.white.withAlphaComponent(0.8).setFill()
@@ -367,15 +407,66 @@ private final class PreviewCanvas: NSView {
     // A press is local until a release or early movement commits it to the app.
     // Never send a mouse-down that we might later turn into a window move.
     private var pendingDown: NSEvent?
+    private var sensitivity = DragSensitivity.balanced
     private var holdTask: Task<Void, Never>?
     private var grabAnchor: CGPoint?
+
+    private var lifted = false
+
+    // Animate only the displayed layer. The window, hit targets and video
+    // crop keep their real sizes, with the grabbed point under the pointer.
+    private func setLifted(_ moving: Bool, anchor: CGPoint) {
+        guard lifted != moving, let layer else { return }
+        lifted = moving
+        let settings = NSWorkspace.shared
+        let motion = !settings.accessibilityDisplayShouldReduceMotion
+        let fade = !settings.accessibilityDisplayShouldReduceTransparency
+        let current = layer.presentation() ?? layer
+        let duration = moving ? 0.19 : 0.17
+        let effect = CAAnimationGroup()
+        var animations: [CAAnimation] = []
+        if motion {
+            let point = convert(anchor, from: nil)
+            let dx = point.x - bounds.minX - bounds.width * layer.anchorPoint.x
+            let dy = point.y - bounds.minY - bounds.height * layer.anchorPoint.y
+            func scale(_ factor: CGFloat) -> NSValue {
+                var transform = CATransform3DMakeScale(factor, factor, 1)
+                transform.m41 = dx * (1 - factor)
+                transform.m42 = dy * (1 - factor)
+                return NSValue(caTransform3D: transform)
+            }
+            let size = CAKeyframeAnimation(keyPath: "transform")
+            size.values = [NSValue(caTransform3D: current.transform),
+                           scale(moving ? 0.92 : 0.998), scale(moving ? 0.95 : 1)]
+            size.keyTimes = [0, 0.65, 1]
+            size.timingFunctions = [CAMediaTimingFunction(name: .easeOut),
+                                    CAMediaTimingFunction(name: .easeInEaseOut)]
+            size.duration = duration
+            animations.append(size)
+        }
+        if fade {
+            let alpha = CABasicAnimation(keyPath: "opacity")
+            alpha.fromValue = current.opacity
+            alpha.toValue = moving ? 0.76 : 1.0
+            alpha.duration = duration
+            alpha.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            animations.append(alpha)
+        }
+        effect.animations = animations
+        effect.duration = duration
+        effect.fillMode = .forwards
+        effect.isRemovedOnCompletion = !moving
+        layer.add(effect, forKey: "pinLift")
+    }
 
     private func cancelGrab() {
         holdTask?.cancel()
         holdTask = nil
         pendingDown = nil
-        if grabAnchor != nil {
+        if let anchor = grabAnchor {
+            setLifted(false, anchor: anchor)
             grabAnchor = nil
+            layer?.removeAnimation(forKey: "grabReady")
             NSCursor.arrow.set()
             updateOutline()
         }
@@ -421,7 +512,7 @@ private final class PreviewCanvas: NSView {
             updateInteractionButton()
             let alert = NSAlert()
             alert.messageText = "Allow interaction with the original window"
-            alert.informativeText = "Turn on Pinlight in Privacy & Security → Accessibility, then try the pointer again. The live preview works without this permission."
+            alert.informativeText = "Turn on openpip in Privacy & Security → Accessibility, then try the pointer again. The live preview works without this permission."
             alert.addButton(withTitle: "Open Settings")
             alert.addButton(withTitle: "Keep Watching")
             if alert.runModal() == .alertFirstButtonReturn,
@@ -573,15 +664,31 @@ private final class PreviewCanvas: NSView {
         }
         guard destination(event) != nil else { checkDesktop(); return }
         pendingDown = event
+        sensitivity = .current
+        let delay = sensitivity.milliseconds
+        // Instant still forwards a normal click. Commit to a move only after
+        // crossing the movement threshold.
+        guard delay > 0 else { return }
         holdTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(100))
-            guard !Task.isCancelled, let self, let down = self.pendingDown,
-                  self.inputEnabled, self.window?.isVisible == true else { return }
-            self.pendingDown = nil
-            self.grabAnchor = down.locationInWindow
-            self.updateOutline()
-            NSCursor.closedHand.set()
+            try? await Task.sleep(for: .milliseconds(delay))
+            guard !Task.isCancelled else { return }
+            self?.beginGrab()
         }
+    }
+
+    private func beginGrab() {
+        guard let down = pendingDown, inputEnabled, window?.isVisible == true else { return }
+        pendingDown = nil
+        grabAnchor = down.locationInWindow
+        updateOutline()
+        NSCursor.closedHand.set()
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        let pulse = CABasicAnimation(keyPath: "borderWidth")
+        pulse.fromValue = 6
+        pulse.toValue = 3
+        pulse.duration = 0.24
+        pulse.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        layer?.add(pulse, forKey: "grabReady")
     }
 
     private func beginSourcePress(_ event: NSEvent) {
@@ -627,24 +734,26 @@ private final class PreviewCanvas: NSView {
                 w.animator().setFrame(CGRect(origin:CGPoint(x:x,y:y),size:size),display:true)
             }
         } else {
-            let before = w.frame.origin
-            w.performDrag(with:event)
-            restoreFrame = restoreFrame?.offsetBy(dx:w.frame.minX-before.x, dy:w.frame.minY-before.y)
+            // Handle, Option and view-only drags use the same visual path.
+            cancelGrab()
+            grabAnchor = event.locationInWindow
         }
     }
     override func mouseDragged(with event:NSEvent) {
+        if let down = pendingDown {
+            let start = down.locationInWindow, now = event.locationInWindow
+            guard hypot(now.x - start.x, now.y - start.y) >= sensitivity.movementThreshold else { return }
+            if sensitivity == .instant { beginGrab() }
+            else { beginSourcePress(down) }
+        }
         if let anchor = grabAnchor, let w = window {
+            setLifted(true, anchor: anchor)
             let cursor = w.convertPoint(toScreen: event.locationInWindow)
             let before = w.frame.origin
             w.setFrameOrigin(CGPoint(x: cursor.x - anchor.x, y: cursor.y - anchor.y))
             restoreFrame = restoreFrame?.offsetBy(dx: w.frame.minX - before.x, dy: w.frame.minY - before.y)
             NSCursor.closedHand.set()
             return
-        }
-        if let down = pendingDown {
-            let start = down.locationInWindow, now = event.locationInWindow
-            guard hypot(now.x - start.x, now.y - start.y) >= 4 else { return }
-            beginSourcePress(down)
         }
         if let press {
             guard let hit = destination(event) else { return }

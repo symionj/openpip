@@ -1,14 +1,14 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>CFBundleExecutable</key><string>Pinlight</string>
+<key>CFBundleExecutable</key><string>openpip</string>
 <key>CFBundleIdentifier</key><string>local.moonbook.Pinlight</string>
-<key>CFBundleName</key><string>Pinlight</string>
+<key>CFBundleName</key><string>openpip</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleIconFile</key><string>Pinlight</string>
-<key>CFBundleShortVersionString</key><string>1.12.1</string>
-<key>CFBundleVersion</key><string>18</string>
+<key>CFBundleIconFile</key><string>openpip</string>
+<key>CFBundleShortVersionString</key><string>1.14.1</string>
+<key>CFBundleVersion</key><string>25</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>LSUIElement</key><true/>
-<key>NSScreenCaptureUsageDescription</key><string>Pinlight uses screen access to show the area you select in a floating live preview. No video is saved.</string>
+<key>NSScreenCaptureUsageDescription</key><string>openpip uses screen access to show the area you select in a floating live preview. No video is saved.</string>
 </dict></plist>

@@ -12,7 +12,7 @@ struct BrowserTab {
         var errorDescription: String? {
             switch self {
             case .browser: return "Bring Chrome or Safari to the front and try Pin Browser Tab again."
-            case .access: return "Enable Pinlight in System Settings → Privacy & Security → Accessibility."
+            case .access: return "Enable openpip in System Settings → Privacy & Security → Accessibility."
             case .menu: return "Drag the tab into its own window, then use Select Area inside that window. Leave it open and switch tabs in your other window."
             case .changed: return "The browser window changed. If the tab moved, use Select Area inside its new window."
             case .selection: return "Keep the box inside the detached tab’s window. Use Select Area to try again."

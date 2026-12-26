@@ -9,3 +9,12 @@
 /test/receive
 /test/receiver/id
 /test/preview.png
+
+# Local credentials and signing files
+.env
+.env.*
+*.p12
+*.p8
+*.pem
+*.key
+*.mobileprovision

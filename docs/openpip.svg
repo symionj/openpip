@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 124 124">
+<title>openpip · Pop Midnight</title>
+<defs>
+<linearGradient id="tile" x1="0%" y1="0%" x2="0%" y2="100%"><stop offset="0.0" stop-color="#363636"/><stop offset="0.5" stop-color="#222222"/><stop offset="1.0" stop-color="#121212"/></linearGradient>
+<linearGradient id="edge" x1="0%" y1="0%" x2="35%" y2="100%"><stop offset="0.0" stop-color="#919191"/><stop offset="0.3333333333333333" stop-color="#555555"/><stop offset="0.6666666666666666" stop-color="#2a2a2a"/><stop offset="1.0" stop-color="#444444"/></linearGradient>
+<linearGradient id="pop" x1="0%" y1="0%" x2="0%" y2="100%"><stop offset="0.0" stop-color="#568bf1"/><stop offset="0.5" stop-color="#2957b6"/><stop offset="1.0" stop-color="#18357c"/></linearGradient>
+
+<filter id="raise" x="-35%" y="-35%" width="170%" height="180%"><feGaussianBlur in="SourceAlpha" stdDeviation="1.25"/><feOffset dy="1.5"/><feComponentTransfer><feFuncA type="linear" slope="0.66"/></feComponentTransfer><feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+<linearGradient id="paper" x1="0%" y1="0%" x2="0%" y2="100%"><stop offset="0.0" stop-color="#ffffff"/><stop offset="1.0" stop-color="#d3e1fc"/></linearGradient>
+<path id="shape" d="M32 0H68C80 0 86 1 92 7S100 20 100 32V68C100 80 99 86 92 93S80 100 68 100H32C20 100 14 99 7 92S0 80 0 68V32C0 20 1 14 8 7S20 0 32 0Z"/>
+<clipPath id="inside"><use xlink:href="#shape"/></clipPath>
+<filter id="shadow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="2.1"/></filter>
+</defs>
+<g transform="translate(12 12)">
+<use xlink:href="#shape" transform="translate(0 2)" filter="url(#shadow)" opacity=".24"/>
+<use xlink:href="#shape" fill="url(#tile)"/>
+<g clip-path="url(#inside)" stroke-linejoin="round" stroke-linecap="round">
+<g filter="url(#raise)">
+<rect x="17" y="36" width="51" height="42" rx="10" fill="#111111" opacity=".34" transform="rotate(-9 42 57)"/>
+<rect x="17" y="33" width="51" height="42" rx="10" fill="url(#pop)" transform="rotate(-9 42 57)"/>
+<g transform="rotate(7 59 43)">
+<rect x="33" y="25" width="53" height="42" rx="10" fill="#030611" opacity=".32" filter="url(#shadow)"/>
+<rect x="33" y="22" width="53" height="42" rx="10" fill="url(#paper)"/>
+<path d="M51 51L68 34M52 34H68V50" fill="none" stroke="#204698" stroke-width="6.5"/></g></g>
+<use xlink:href="#shape" fill="none" stroke="url(#edge)" stroke-width="2.5"/>
+</g></g></svg>
