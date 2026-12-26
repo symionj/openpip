@@ -21,16 +21,60 @@ Requires an **Apple silicon Mac**, **macOS 15+** and **Swift 6.2+**. openpip run
 
 ### With an AI coding tool
 
-Paste this into Codex or another tool that can run commands on your Mac.
+Copy the whole prompt below into Codex or another tool that can run commands on your Mac. It covers first installs and updates. You’ll approve Mac permissions yourself.
 
 ```text
-Set up openpip on my Mac. Use the openpip folder if available.
-Otherwise clone https://github.com/symionj/openpip.git
-Check for Apple silicon, macOS 15+ and Swift 6.2+.
-Review build.sh, then run ./build.sh from the repo root.
-If the build succeeds, run open ./openpip.app.
-Guide me through permissions and my first pin.
-Leave other apps running.
+Install or update openpip on my Mac. Do the setup for me and use plain language.
+Leave other apps running. Pause for any permission prompts I need to approve.
+
+1. Check my Mac and get the latest release
+- Check for Apple silicon, macOS 15+ and Swift 6.2+. If tools are missing,
+  help me install or update the Xcode Command Line Tools, then check again.
+- Find the latest stable release at https://github.com/symionj/openpip/releases/latest
+  and check whether openpip is already installed or running.
+- If that version is already installed and working, skip the rebuild.
+  Otherwise use a clean copy of the release tag from https://github.com/symionj/openpip.git
+  or download the release source ZIP. Preserve any local edits.
+
+2. Build and install
+- Read docs/guide.md and review build.sh. Run ./build.sh from the project folder
+  and verify the build succeeded before replacing anything. The standard build
+  needs no Apple Developer account or certificate setup.
+- Back up any existing app. Warn me before quitting openpip if I have open pins,
+  since quitting closes them. Install openpip.app in ~/Applications, or update
+  the existing copy in place. Launch only the installed copy and check its version.
+  If the update fails, restore the backup.
+
+3. Help me enable access
+- Open System Settings → Privacy & Security. Guide me through Screen & System
+  Audio Recording (Screen Recording) for previews and Accessibility for clicks,
+  scrolling and typing. Show me the installed app in Finder if I need to add it.
+- If access still fails after an update, quit openpip and help me remove only
+  its stale entries with − and add the installed copy with +. Relaunch and retest.
+
+4. Explain Keep Live and battery use
+- Right-click the menu bar icon and check Keep Live. It starts on and helps
+  supported apps keep updating behind windows or on other desktops. It can use
+  more battery. Turning it off may save power, but some previews may freeze.
+  Keep my current choice unless I ask to change it.
+- If asked to restart apps, choose Later. Show me Review Pending Restarts.
+  Explain that affected apps may need a restart for changes to take effect.
+  Never restart them without my approval. Remind me to save work first.
+
+5. Walk me through a real test using harmless sample content
+- Click the menu bar icon or press ⌘⇧4 and draw inside one window. Explain how
+  to return ⌘⇧4 to Mac screenshots from the menu. Keep the source window open
+  and unminimized. Test clicks, scrolling and typing with the green pointer.
+- Show me how to drag the dotted handle, resize a corner and add another pin.
+  Click − to minimize, drag the bubble to a corner and click to restore.
+  Test Control + Option + M to minimize and restore all pins.
+- Show me Watch for Changes in a pin’s menu. Change some text in the original
+  window and let it settle. Check for the orange dot on the pin or bubble.
+  Click to clear it. Continuous motion like video is usually ignored.
+- Try moving content on another desktop. If it looks frozen, use the pin’s
+  Check for Picture Changes and Refresh Preview commands and review Keep Live.
+- Leave openpip running. Tell me the installed version and location, what
+  passed, what you could not verify and any remaining steps for me.
 ```
 
 ### With Terminal
