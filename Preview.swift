@@ -75,6 +75,59 @@ struct PreviewLayout {
 }
 
 @MainActor
+private final class BubbleIcon: NSImageView {
+    var restore: (() -> Void)?
+    var dropped: ((CGPoint) -> Void)?
+    private var start: (mouse: CGPoint, origin: CGPoint)?
+    private var moved = false
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
+    override func accessibilityPerformPress() -> Bool { restore?(); return true }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let window else { return }
+        start = (window.convertPoint(toScreen: event.locationInWindow), window.frame.origin)
+        moved = false
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let window, let start else { return }
+        let point = window.convertPoint(toScreen: event.locationInWindow)
+        let dx = point.x - start.mouse.x, dy = point.y - start.mouse.y
+        guard moved || hypot(dx, dy) >= 4 else { return }
+        moved = true
+        window.setFrameOrigin(CGPoint(x: start.origin.x + dx, y: start.origin.y + dy))
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard start != nil, let window else { return }
+        start = nil
+        if moved { dropped?(window.convertPoint(toScreen: event.locationInWindow)) }
+        else { restore?() }
+    }
+}
+
+private final class ChangeDot: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func attach(to view: NSView, inset: CGFloat) {
+        frame = CGRect(x: view.bounds.width - inset - 12, y: view.bounds.height - inset - 12,
+                       width: 12, height: 12)
+        autoresizingMask = [.minXMargin, .minYMargin]
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.systemOrange.cgColor
+        layer?.cornerRadius = 6
+        layer?.borderWidth = 1.5
+        layer?.borderColor = NSColor.white.cgColor
+        setAccessibilityElement(true)
+        setAccessibilityRole(.image)
+        setAccessibilityLabel("Picture changed")
+        view.addSubview(self)
+    }
+}
+
+@MainActor
 final class Preview {
     private let panel: NSPanel
     private let canvas: PreviewCanvas
@@ -85,8 +138,119 @@ final class Preview {
     }
     var sourceAway: Bool { canvas.sourceAway }
 
-    var frame: CGRect { panel.frame }
-    func bringForward() { panel.orderFrontRegardless() }
+    var selectionSize: CGSize { canvas.selection }
+    var selectedCrop: CGRect { canvas.crop }
+    private var detector = ChangeWatch()
+    private let dot = ChangeDot()
+    private let bubbleDot = ChangeDot()
+    var watching = true {
+        didSet {
+            detector = ChangeWatch()
+            hasChange = false
+        }
+    }
+    private(set) var hasChange = false {
+        didSet {
+            dot.isHidden = !hasChange
+            bubbleDot.isHidden = !hasChange
+        }
+    }
+
+    func observe(_ pixels: [UInt32]?) {
+        guard watching else { return }
+        if recentlyInteracted || hasChange {
+            if let pixels { detector.reset(to: pixels) }
+        } else if detector.check(pixels) {
+            hasChange = true
+        }
+    }
+
+    private func acknowledge() {
+        detector.acknowledge()
+        if hasChange { hasChange = false }
+    }
+
+    private var bubble: NSPanel?
+    private var sourceIcon: NSImage?
+    var otherBubbles: () -> [CGRect] = { [] }
+    var isBubble: Bool { bubble != nil }
+    var frame: CGRect { bubble?.frame ?? panel.frame }
+    func bringForward() { (bubble ?? panel).orderFrontRegardless() }
+
+    static func toggleAll(_ previews: [Preview]) {
+        let restore = previews.allSatisfy { $0.isBubble }
+        for preview in previews where preview.isBubble == restore {
+            preview.toggleBubble()
+        }
+    }
+
+    func toggleBubble() {
+        if let bubble {
+            acknowledge()
+            bubble.orderOut(nil)
+            self.bubble = nil
+            show()
+            return
+        }
+        guard let screen = panel.screen ?? NSScreen.main else { return }
+        hide()
+        let rect = CGRect(x: 0, y: 0, width: 52, height: 52)
+        let window = NSPanel(contentRect: rect, styleMask: [.borderless, .nonactivatingPanel],
+                             backing: .buffered, defer: false)
+        window.backgroundColor = .clear
+        window.isOpaque = false
+        window.hasShadow = true
+        window.hidesOnDeactivate = false
+        window.level = panel.level
+        window.collectionBehavior = panel.collectionBehavior
+        window.animationBehavior = .none
+        window.title = "Minimized Pin"
+        let circle = NSView(frame: rect)
+        circle.wantsLayer = true
+        circle.layer?.backgroundColor = NSColor(white: 0.10, alpha: 0.94).cgColor
+        circle.layer?.cornerRadius = rect.width / 2
+        circle.layer?.borderWidth = 1
+        circle.layer?.borderColor = NSColor.white.withAlphaComponent(0.32).cgColor
+        let icon = BubbleIcon(frame: rect)
+        icon.image = sourceIcon ?? NSImage(systemSymbolName: "pin.fill", accessibilityDescription: nil)
+        icon.imageScaling = .scaleProportionallyUpOrDown
+        icon.toolTip = "Click to restore • Drag to another corner"
+        icon.setAccessibilityRole(.button)
+        icon.setAccessibilityLabel("Restore pin")
+        icon.restore = { [weak self] in self?.toggleBubble() }
+        icon.dropped = { [weak self, weak window] point in
+            guard let screen = NSScreen.screens.first(where: { $0.frame.contains(point) })
+                    ?? window?.screen ?? NSScreen.main else { return }
+            self?.snap(on: screen, near: point)
+        }
+        circle.addSubview(icon)
+        bubbleDot.attach(to: circle, inset: 2)
+        bubbleDot.isHidden = !hasChange
+        window.contentView = circle
+        bubble = window
+        snap(on: screen, near: CGPoint(x: screen.frame.maxX, y: screen.frame.maxY))
+        window.orderFrontRegardless()
+    }
+
+    private func snap(on screen: NSScreen, near point: CGPoint) {
+        guard let bubble else { return }
+        let area = screen.visibleFrame.insetBy(dx: 14, dy: 14)
+        let right = point.x >= area.midX, top = point.y >= area.midY
+        let size = bubble.frame.size
+        let others = otherBubbles()
+        for dx in stride(from: CGFloat.zero, through: area.width - size.width, by: size.width + 8) {
+            for dy in stride(from: CGFloat.zero, through: area.height - size.height, by: size.height + 8) {
+                let origin = CGPoint(x: right ? area.maxX - size.width - dx : area.minX + dx,
+                                     y: top ? area.maxY - size.height - dy : area.minY + dy)
+                let slot = CGRect(origin: origin, size: size)
+                if !others.contains(where: { $0.intersects(slot) }) {
+                    bubble.setFrameOrigin(origin)
+                    return
+                }
+            }
+        }
+        bubble.setFrameOrigin(area.origin)
+    }
 
     init(screen: NSScreen, selection: CGRect, avoiding occupied: [CGRect] = [], onClose: @escaping () -> Void,
          onReselect: @escaping () -> Void) {
@@ -137,11 +301,18 @@ final class Preview {
         panel.contentView = canvas
         panel.contentMinSize = NSSize(width: minWidth, height: minWidth / ratio)
         panel.animationBehavior = .none
+        dot.attach(to: canvas, inset: 8)
+        dot.isHidden = true
+        canvas.onRead = { [weak self] in self?.acknowledge() }
+        canvas.onMinimize = { [weak self] in self?.toggleBubble() }
     }
 
     func setCrop(_ rect: CGRect) { canvas.setCrop(rect) }
     func setCapture(_ capture: CapturedWindow) { canvas.capture = capture }
-    func setTarget(_ target: WindowTarget?) { canvas.setTarget(target) }
+    func setTarget(_ target: WindowTarget?) {
+        if let target { sourceIcon = NSRunningApplication(processIdentifier: target.pid)?.icon }
+        canvas.setTarget(target)
+    }
     func reselect() { canvas.onReselect?() }
     func watch(_ check:@escaping () -> Bool) { canvas.liveCheck = check }
     var onReturn: (() -> Void)? {
@@ -153,9 +324,11 @@ final class Preview {
         set { canvas.onMissing = newValue }
     }
     func interrupt(_ message: String?, retry: (() -> Void)? = nil) {
+        if message != nil { detector = ChangeWatch() }
         canvas.interrupt(message, retry: retry)
     }
     func show() {
+        if let bubble { bubble.orderFrontRegardless(); return }
         let motion = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         panel.ignoresMouseEvents = false
         panel.alphaValue = motion ? 0 : 1
@@ -169,6 +342,8 @@ final class Preview {
         }
     }
     func dismiss() {
+        bubble?.orderOut(nil)
+        bubble = nil
         canvas.disableInteraction()
         panel.ignoresMouseEvents = true
         let window = panel
@@ -181,6 +356,7 @@ final class Preview {
     }
     func hide() {
         canvas.releaseInput()
+        bubble?.orderOut(nil)
         panel.orderOut(nil)
     }
 }
@@ -245,13 +421,15 @@ private final class PreviewButton: NSButton {
 
 private final class PreviewCanvas: NSView {
     let video = AVSampleBufferDisplayLayer()
+    var onRead: (() -> Void)?
+    var onMinimize: (() -> Void)?
     var onClose: (() -> Void)?
     var onReselect: (() -> Void)?
     var selection = CGSize(width: 1, height: 1) { didSet { layoutVideo() } }
     var capture: CapturedWindow? { didSet { layoutVideo() } }
     private let viewport = CALayer()
     private var windowInPreview = CGRect.zero
-    private var crop = CGRect(x: 0, y: 0, width: 1, height: 1)
+    private(set) var crop = CGRect(x: 0, y: 0, width: 1, height: 1)
     private let controls = NSView()
     private let interactionButton = PreviewButton()
     // The user's choice belongs to this pin. Focus and stream readiness
@@ -259,7 +437,7 @@ private final class PreviewCanvas: NSView {
     private var interactive = false
     var inputEnabled: Bool { interactive && interruption == nil }
     private var target: WindowTarget?
-    private(set) var lastInput = -Double.infinity
+    private(set) var lastInput = -Double.infinity { didSet { onRead?() } }
     private(set) var sourceAway = false
     var sourceSize: CGSize? { target?.frame()?.size }
     private var stretch: Stretch?
@@ -281,7 +459,7 @@ private final class PreviewCanvas: NSView {
         viewport.masksToBounds = true
         layer?.addSublayer(viewport)
         viewport.addSublayer(video)
-        controls.frame = NSRect(x: 22, y: bounds.height - 42, width: 132, height: 32)
+        controls.frame = NSRect(x: 10, y: bounds.height - 42, width: 158, height: 32)
         controls.autoresizingMask = [.minYMargin, .maxXMargin]
         controls.wantsLayer = true
         controls.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.72).cgColor
@@ -304,7 +482,8 @@ private final class PreviewCanvas: NSView {
             controls.addSubview(button)
         }
         configure(PreviewButton(), 3, "xmark", "Close preview", #selector(closePreview))
-        let handle = Handle(frame:NSRect(x:35,y:1,width:30,height:30))
+        configure(PreviewButton(), 33, "minus", "Minimize to bubble", #selector(minimizePreview))
+        let handle = Handle(frame:NSRect(x:64,y:1,width:30,height:30))
         handle.toolTip = "Drag to move • Double-click to zoom"
         controls.addSubview(handle)
         notice.identifier = NSUserInterfaceItemIdentifier("sourceNotice")
@@ -330,8 +509,8 @@ private final class PreviewCanvas: NSView {
         grips.lineCap = .round
         grips.opacity = 0
         layer?.addSublayer(grips)
-        configure(PreviewButton(), 67, "viewfinder", "Select another area", #selector(reselect))
-        configure(interactionButton, 99, "cursorarrow", "Turn interaction on", #selector(toggleInteraction))
+        configure(PreviewButton(), 95, "viewfinder", "Select another area", #selector(reselect))
+        configure(interactionButton, 125, "cursorarrow", "Turn interaction on", #selector(toggleInteraction))
         interactionButton.identifier = NSUserInterfaceItemIdentifier("interactionToggle")
         interactionButton.setButtonType(.toggle)
         interactionButton.setAccessibilityRole(.checkBox)
@@ -644,6 +823,7 @@ private final class PreviewCanvas: NSView {
     }
     override func mouseDown(with event:NSEvent) {
         guard let w = window else { return }
+        onRead?()
         cancelGrab()
         endPress()
         stretch = Stretch(w.frame,w.convertPoint(toScreen:event.locationInWindow))
@@ -793,6 +973,7 @@ private final class PreviewCanvas: NSView {
     }
     override func mouseEntered(with event: NSEvent) { fade(true) }
     override func mouseExited(with event: NSEvent) { fade(false) }
+    @objc private func minimizePreview() { onMinimize?() }
     @objc private func closePreview() { disableInteraction(); onClose?() }
     @objc private func reselect() { releaseInput(); onReselect?() }
 }

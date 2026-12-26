@@ -11,6 +11,20 @@ Press **⌘⇧4** or click the menu bar icon again to add another pin. You can s
 - Click **×** to close one pin. Right-click the menu bar icon for a numbered list with **Bring to Front**, **Reselect Area**, **Refresh Preview** and other controls. **Close All Pins** appears when you have multiple pins.
 - Each pin uses a separate capture stream. More pins can use more power. If you run out of room, resize or move them.
 
+## Minimize to bubbles
+
+Hover over a pin and click **−**. Its app icon appears in a bubble at the top right of that display. More bubbles stack below it. Drag a bubble and release it to snap to the nearest corner. Click it to restore the pin at its previous size and position.
+
+Press **⌃⌥M** (Control + Option + M) to minimize all open pins. If every pin is already a bubble, the same shortcut restores them all. You can also right-click the menu bar icon and choose **Minimize All Pins** or **Restore All Pins**. The shortcut is only registered while you have pins. If it’s unavailable, use the menu.
+
+Minimizing keeps the capture running. Close a pin to stop its capture.
+
+## Watch for Changes
+
+An orange dot in the top-right corner of a pin or bubble means the selected area changed and then stayed still for about a second. Click the pin or open its bubble to clear the dot. To turn watching off or on, right-click the menu bar icon, choose a pin and click **Watch for Changes**. New pins start with it on.
+
+openpip compares a small grid of pixels on your Mac. It uses no AI, saves no pictures to disk and sends no notifications. Continuous motion like video is usually ignored. A nearly still video can trigger the dot, and very small or fast changes can be missed. For the best results, pin just the part you want to watch.
+
 ## Controls and shortcuts
 
 Press **⌘⇧4** or click the menu bar icon. Draw a box inside one app window. Escape cancels the selection. The preview fades in at its final size. Your source window and display layout stay in place.
@@ -26,7 +40,7 @@ openpip uses the Mac screenshot shortcut while it’s running. Right-click the i
 - The dotted handle and Option-drag move the preview immediately in any mode. Double-click the handle to zoom and restore.
 - As soon as the pin is ready to move, it shrinks to 86% and becomes translucent. Release to restore it. The effect follows Reduce Motion and Reduce Transparency in macOS.
 - Drag an edge or corner to resize. Hover for close and reselect buttons.
-- Right-click the menu bar icon to change icons, refresh, or enable Open at Login.
+- Right-click the menu bar icon to refresh a preview or enable Open at Login.
 
 openpip only forwards keys while interaction is on, the preview has focus, and the original app reports that the pinned window is its focused window. Some apps ignore background input. Chrome may ignore hover while it is in the background or the real pointer is outside its window. openpip leaves your real pointer in place. Background clicks and window verification use undocumented macOS functions that may change in future releases.
 

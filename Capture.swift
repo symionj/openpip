@@ -113,6 +113,12 @@ struct CaptureHealth {
 final class Feed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     private let renderer: AVSampleBufferVideoRenderer
     @MainActor private weak var preview: Preview?
+    // Keep only the newest incoming image until the next watch check.
+    // A minimized panel may have no displayed image to read back.
+    private var watchImage: CVPixelBuffer?
+    private var sampling = true
+    private let selection: CGSize
+    private let crop: CGRect
     private var lastCapture: CapturedWindow?
     private let failure: (Error) -> Void
     private let queue = DispatchQueue(label: "openpip.frames", qos: .userInteractive)
@@ -178,6 +184,8 @@ final class Feed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
         }
     }
     @MainActor init(_ preview: Preview, failure: @escaping (Error) -> Void) {
+        selection = preview.selectionSize
+        crop = preview.selectedCrop
         renderer = preview.video.sampleBufferRenderer
         self.preview = preview
         self.failure = failure
@@ -214,10 +222,15 @@ final class Feed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
             // Use the same window for every app, including native Mac apps.
             // Let regular frames win. Only poll quickly during user input.
             var lastCheck = ProcessInfo.processInfo.systemUptime
+            var lastWatch = lastCheck
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(100))
                 guard !Task.isCancelled, let self else { return }
                 let now = ProcessInfo.processInfo.systemUptime
+                if now - lastWatch >= 0.4 {
+                    lastWatch = now
+                    self.checkChanges()
+                }
                 let fast = self.preview?.recentlyInteracted == true
                 let away = self.preview?.sourceAway == true
                 let live = (fast || away) && self.keepLive()
@@ -228,6 +241,35 @@ final class Feed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
             }
         }
     }
+    @MainActor func setWatching(_ enabled: Bool) {
+        queue.async { [weak self] in
+            self?.sampling = enabled
+            self?.watchImage = nil
+        }
+        if enabled { refresh(force: true) }
+    }
+
+    @MainActor private func checkChanges() {
+        guard let preview else { return }
+        let enabled = preview.watching
+        queue.async { [weak self] in
+            guard let self, !self.stopped else { return }
+            self.sampling = enabled
+            let image = self.watchImage
+            self.watchImage = nil
+            guard enabled else { return }
+            let layout = PreviewLayout(bounds: CGRect(origin: .zero, size: self.selection),
+                                       selection: self.selection, crop: self.crop, capture: self.lastCapture)
+            let pixels = image.flatMap {
+                PictureActivity.pixels($0, video: layout.video, viewport: layout.viewport.size)
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.stream != nil, self.acceptsInput else { return }
+                self.preview?.observe(pixels)
+            }
+        }
+    }
+
     @MainActor func stop() {
         let previous = stream
         stream = nil
@@ -238,7 +280,7 @@ final class Feed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
         refreshTask?.cancel()
         if let activity { ProcessInfo.processInfo.endActivity(activity) }
         activity = nil
-        queue.sync { stopped = true; latest = nil }
+        queue.sync { stopped = true; latest = nil; watchImage = nil }
         clockLock.withLock { lastUpdate = 0; health = CaptureHealth() }
     }
     func stream(_ stream: SCStream, didStopWithError error: Error) {
@@ -254,7 +296,7 @@ final class Feed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
               let raw = info[.status] as? Int, let status = SCFrameStatus(rawValue: raw) else { return }
         let now = ProcessInfo.processInfo.systemUptime
         guard status == .complete else {
-            if status == .blank || status == .suspended || status == .stopped { latest = nil }
+            if status == .blank || status == .suspended || status == .stopped { latest = nil; watchImage = nil }
             clockLock.withLock { health.update(status, at: now) }
             return
         }
@@ -263,6 +305,7 @@ final class Feed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
         display(sample, snapshot: false)
     }
     private func display(_ sample: CMSampleBuffer, snapshot: Bool) {
+        if sampling { watchImage = sample.imageBuffer }
         if renderer.requiresFlushToResumeDecoding || renderer.status == .failed { renderer.flush() }
         guard renderer.isReadyForMoreMediaData else {
             latest = (sample, snapshot)

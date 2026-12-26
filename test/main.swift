@@ -220,7 +220,103 @@ func checkActivity() {
         fill(left: false, value: 123)
         check(start != sample(), "Detect movement inside selection")
     }
+    var watch = ChangeWatch()
+    let still = [UInt32](repeating: 0, count: 36 * 64)
+    let changed = [UInt32](repeating: 255, count: still.count)
+    var noise = still
+    noise[10] = 255
+    for picture in [still, noise, changed, still, nil, nil, nil] {
+        check(!watch.check(picture), "Ignore small noise and flashes")
+    }
+    check(!watch.check(changed) && !watch.check(nil) && !watch.check(nil), "Wait until still")
+    check(watch.check(nil) && !watch.check(nil), "Notify once after a lasting change")
+    for i in 0..<31 {
+        check(!watch.check(i.isMultiple(of: 2) ? still : changed), "Ignore video")
+    }
+    for _ in 0..<5 { check(!watch.check(nil), "Ignore paused video") }
+    check(!watch.check(changed) && !watch.check(nil) && !watch.check(nil) && watch.check(nil),
+          "Resume watching after motion")
+    print("PASS watch noise, flash, lasting change, motion and recovery")
     print("PASS capture health and crop isolation in three pixel formats")
+}
+
+@MainActor
+func checkBubbles(_ screen: NSScreen) {
+    let box = CGRect(x: 80, y: 80, width: 320, height: 220)
+    let a = Preview(screen: screen, selection: box, onClose: {}, onReselect: {})
+    let b = Preview(screen: screen, selection: box, avoiding: [a.frame], onClose: {}, onReselect: {})
+    a.otherBubbles = { [weak b] in b?.isBubble == true ? [b!.frame] : [] }
+    b.otherBubbles = { [weak a] in a?.isBubble == true ? [a!.frame] : [] }
+    let originals = [a.frame, b.frame]
+    a.show()
+    let controls = NSApp.windows.first { $0.title == "Live Preview" && $0.isVisible }?.contentView?.subviews.flatMap(\.subviews)
+    let minus = controls?.first { $0.toolTip == "Minimize to bubble" } as? NSButton
+    minus?.performClick(nil)
+    check(a.isBubble, "Minus minimizes one pin")
+    b.show()
+    let shortcut = AreaShortcut(minimize: true)
+    check(shortcut.start { Preview.toggleAll([a,b]) }, "Register minimize shortcut")
+    defer { shortcut.stop() }
+    func toggle() {
+        var event: EventRef?
+        var id = AreaShortcut.minimizeID
+        CreateEvent(nil, OSType(kEventClassKeyboard), UInt32(kEventHotKeyPressed), GetCurrentEventTime(), 0, &event)
+        defer { ReleaseEvent(event) }
+        SetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+                          MemoryLayout<EventHotKeyID>.size, &id)
+        SendEventToEventTarget(event, GetApplicationEventTarget())
+    }
+    toggle()
+    check(a.isBubble && b.isBubble && !a.frame.intersects(b.frame), "Stack minimized pins")
+    let window = NSApp.windows.first { $0.title == "Minimized Pin" && $0.frame == a.frame }!
+    let icon = window.contentView!.subviews.first!
+    let dot = window.contentView!.subviews.last!
+    func change(_ pin: Preview) {
+        pin.observe([UInt32](repeating: 0, count: 64))
+        pin.observe([UInt32](repeating: 255, count: 64))
+        for _ in 0..<3 { pin.observe(nil) }
+    }
+    check(dot.isHidden, "Start with no dot")
+    change(a)
+    check(a.hasChange && !dot.isHidden && !b.hasChange, "Show dot only on changed bubble")
+    b.watching = false
+    change(b)
+    check(!b.hasChange, "Disabled watch stays quiet")
+    a.hide()
+    check(!window.isVisible, "Hide bubble while selecting")
+    a.show()
+    check(window.isVisible, "Show bubble after selecting")
+    func mouse(_ type: NSEvent.EventType, _ point: CGPoint) -> NSEvent {
+        NSEvent.mouseEvent(with: type, location: window.convertPoint(fromScreen: point), modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+    }
+    let end = screen.visibleFrame.insetBy(dx: 100, dy: 100).origin
+    icon.mouseDown(with: mouse(.leftMouseDown, a.frame.origin))
+    icon.mouseDragged(with: mouse(.leftMouseDragged, end))
+    icon.mouseUp(with: mouse(.leftMouseUp, end))
+    check(near(a.frame.origin, screen.visibleFrame.insetBy(dx: 14, dy: 14).origin), "Snap bottom left")
+    icon.mouseDown(with: mouse(.leftMouseDown, a.frame.origin))
+    icon.mouseUp(with: mouse(.leftMouseUp, a.frame.origin))
+    check(!a.hasChange && dot.isHidden, "Click clears bubble dot")
+    check(!a.isBubble && b.isBubble && a.frame == originals[0], "Click restores only one pin")
+    toggle()
+    toggle()
+    check(!a.isBubble && !b.isBubble && [a.frame, b.frame] == originals, "Restore both")
+    a.watching = false
+    a.watching = true
+    change(a)
+    let canvas = NSApp.windows.first { $0.title == "Live Preview" && $0.frame == a.frame && $0.isVisible }!.contentView!
+    let mark = canvas.subviews.last!
+    check(!mark.isHidden && mark.frame.maxX == canvas.bounds.maxX - 8 &&
+          mark.frame.maxY == canvas.bounds.maxY - 8, "Visible top-right dot")
+    a.watching = false
+    check(mark.isHidden, "Turning off clears the dot")
+    toggle()
+    a.dismiss()
+    b.dismiss()
+    check(!NSApp.windows.contains { $0.title == "Minimized Pin" && $0.isVisible }, "No orphan bubbles")
+    print("PASS minimize button, shortcut, stacking, drag, click, restore, cleanup")
 }
 
 MainActor.assumeIsolated {
@@ -232,6 +328,7 @@ MainActor.assumeIsolated {
         checkActivity()
         if !CommandLine.arguments.contains("--skip-shortcut") { checkShortcut() }
         guard let s = NSScreen.main else { exit(1) }
+        if CommandLine.arguments.contains("--bubbles") { checkBubbles(s); exit(0) }
         let picker = Picker()
         var canceled = false
         picker.start { screen, _ in canceled = screen == nil }

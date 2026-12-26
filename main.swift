@@ -7,6 +7,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var icon: NSStatusItem!
     private let picker = Picker()
     private let shortcut = AreaShortcut()
+    private let minimizeShortcut = AreaShortcut(minimize: true)
     private var pins: [PinSession] = []
     private var pending: PinSession?
     private var generation = 0
@@ -62,12 +63,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         refresh()
     }
 
-    private let styles = ["Focus", "Layers", "Orbit", "Spark", "Pin", "Live", "Original"]
-    private var chosen: String { UserDefaults.standard.string(forKey: "MenuIcon") ?? "Focus" }
-
-    private func art(_ name: String) -> NSImage? {
+    private func menuBarIcon() -> NSImage? {
         let fallback = NSImage(systemSymbolName: pins.isEmpty ? "pip" : "pip.fill", accessibilityDescription: "openpip")
-        guard name != "Original", let url = Bundle.main.url(forResource: name + "@2x", withExtension: "png"),
+        guard let url = Bundle.main.url(forResource: "Focus@2x", withExtension: "png"),
               let image = NSImage(contentsOf: url) else { return fallback }
         image.size = NSSize(width:18,height:18)
         image.isTemplate = true
@@ -75,13 +73,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return image
     }
 
-    @objc private func choose(_ sender: NSMenuItem) {
-        UserDefaults.standard.set(sender.title, forKey:"MenuIcon")
-        refresh()
-    }
-
     private func refresh() {
-        icon.button?.image = art(chosen)
+        if pins.isEmpty {
+            minimizeShortcut.stop()
+        } else if !minimizeShortcut.registered {
+            minimizeShortcut.start { [weak self] in self?.toggleAll() }
+        }
+        icon.button?.image = menuBarIcon()
         let key = shortcut.registered ? " or press ⌘⇧4" : ""
         icon.button?.toolTip = "openpip • Click" + key + " to select • Right-click for options"
     }
@@ -102,6 +100,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     @objc private func refreshPreview(_ item: NSMenuItem) { selectedPin(item)?.refresh(force: true) }
     @objc private func bringForward(_ item: NSMenuItem) { selectedPin(item)?.panel.bringForward() }
+    @objc private func toggleAll() {
+        guard !picker.isActive, NSApp.modalWindow == nil else { return }
+        Preview.toggleAll(pins.map { $0.panel })
+    }
+    @objc private func toggleBubble(_ item: NSMenuItem) {
+        selectedPin(item)?.panel.toggleBubble()
+    }
     @objc private func closePreview(_ item: NSMenuItem) {
         if let pin = selectedPin(item) { close(pin.id) }
     }
@@ -159,6 +164,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         menu.addItem(.separator())
+        if !pins.isEmpty {
+            add(pins.allSatisfy { $0.panel.isBubble } ? "Restore All Pins" : "Minimize All Pins", #selector(toggleAll))
+            if minimizeShortcut.registered {
+                menu.items.last?.keyEquivalent = "m"
+                menu.items.last?.keyEquivalentModifierMask = [.control, .option]
+            }
+        }
         for (index, pin) in pins.enumerated() {
             let sub = NSMenu()
             menu.addItem(withTitle: "\(index + 1) · \(pin.name)", action: nil, keyEquivalent: "").submenu = sub
@@ -167,9 +179,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 item.target = self
                 item.representedObject = pin.id
             }
+            command(pin.panel.isBubble ? "Restore Pin" : "Minimize Pin", #selector(toggleBubble(_:)))
             command("Bring to Front", #selector(bringForward(_:)))
             command("Reselect Area…", #selector(reselectPreview(_:)))
             command("Refresh Preview", #selector(refreshPreview(_:)))
+            command("Watch for Changes", #selector(toggleWatch(_:)))
+            sub.items.last?.state = pin.panel.watching ? .on : .off
+            sub.items.last?.toolTip = "An orange dot marks a change after motion settles. Click the pin or bubble to clear it."
             if checkingPicture { command("Checking Picture…", nil) }
             else { command("Check for Picture Changes", #selector(checkPicture(_:))) }
             sub.addItem(.separator())
@@ -177,14 +193,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if pins.count > 1 { add("Close All Pins", #selector(stop)) }
         if !pins.isEmpty { menu.addItem(.separator()) }
-        let icons = NSMenu()
-        for name in styles {
-            let item = icons.addItem(withTitle:name, action:#selector(choose(_:)), keyEquivalent:"")
-            item.target = self
-            item.image = art(name)
-            item.state = name == chosen ? .on : .off
-        }
-        menu.addItem(withTitle:"Menu Bar Icon", action:nil, keyEquivalent:"").submenu = icons
         let conflict = !shortcut.registered && !UserDefaults.standard.bool(forKey:"ShortcutDisabled")
         add(conflict ? "⌘⇧4 in use · Try again" : "Use ⌘⇧4 for openpip", #selector(toggleShortcut), shortcut.registered)
         menu.items.last?.toolTip = shortcut.registered
@@ -197,6 +205,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let button = icon.button {
             menu.popUp(positioning:nil, at:NSPoint(x:0,y:button.bounds.maxY+4), in:button)
         }
+    }
+
+    @objc private func toggleWatch(_ item: NSMenuItem) {
+        guard let pin = selectedPin(item) else { return }
+        pin.panel.watching.toggle()
+        pin.feed?.setWatching(pin.panel.watching)
     }
 
     @objc private func checkPicture(_ item: NSMenuItem) {
@@ -332,6 +346,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         New pins start interactive when Accessibility is allowed. Click a text field to type. Click the green pointer for view-only mode. Drag a corner to resize.
 
+        Click minus to make a bubble. Drag it to a corner or click to restore. Use ⌃⌥M or the menu to minimize or restore all pins.
+
         Choose Drag Sensitivity in the menu. Hold until the hand appears to move the pin. In Instant mode, dragging always moves the pin. Choose a timed mode to select text or scrub a video.
 
         Keep Live starts on for supported apps. openpip asks before restarting any apps. Choose “Review Pending Restarts” to apply a change later.
@@ -418,6 +434,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                           self.pins.contains(where: { $0.id == id }), self.screenReady() else { return }
                     self.select(nil, replacing: id)
                 })
+            panel.otherBubbles = { [weak self] in
+                self?.pins.filter { $0.id != id && $0.panel.isBubble }.map { $0.panel.frame } ?? []
+            }
             panel.setCrop(crop)
             let candidate = PinSession(id: id, panel:panel, target:target, name:tab == nil ? name : name + " tab", filter:filter)
             candidate.keepLive = { [weak self] in self?.livePreferences.enabled == true }
@@ -430,6 +449,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if let oldID {
                 // A closed pin must not reappear if its replacement was still loading.
                 guard let index = pins.firstIndex(where: { $0.id == oldID }) else { candidate.close(); return }
+                if !pins[index].panel.watching { panel.watching = false }
                 pins[index].close()
                 pins[index] = candidate
             } else {
@@ -460,7 +480,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         pins.removeAll()
         refresh()
     }
-    func applicationWillTerminate(_ notification: Notification) { shortcut.stop(); stop() }
+    func applicationWillTerminate(_ notification: Notification) { shortcut.stop(); minimizeShortcut.stop(); stop() }
 }
 
 MainActor.assumeIsolated {

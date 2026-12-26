@@ -6,6 +6,17 @@ import Carbon
 @MainActor
 final class AreaShortcut {
     static let id = EventHotKeyID(signature: 0x504C4954, id: 4)
+    static let minimizeID = EventHotKeyID(signature: id.signature, id: 13)
+    private let identifier: EventHotKeyID
+    private let keyCode: UInt32
+    private let modifiers: UInt32
+
+    init(minimize: Bool = false) {
+        identifier = minimize ? Self.minimizeID : Self.id
+        keyCode = UInt32(minimize ? kVK_ANSI_M : kVK_ANSI_4)
+        modifiers = UInt32(minimize ? controlKey | optionKey : cmdKey | shiftKey)
+    }
+
     private var handler: EventHandlerRef?
     private var key: EventHotKeyRef?
     private var action: (() -> Void)?
@@ -26,17 +37,17 @@ final class AreaShortcut {
                 return OSStatus(eventNotHandledErr)
             }
             return MainActor.assumeIsolated {
-                guard id.signature == AreaShortcut.id.signature, id.id == AreaShortcut.id.id else {
+                let owner = Unmanaged<AreaShortcut>.fromOpaque(context).takeUnretainedValue()
+                guard id.signature == owner.identifier.signature, id.id == owner.identifier.id else {
                     return OSStatus(eventNotHandledErr)
                 }
-                let owner = Unmanaged<AreaShortcut>.fromOpaque(context).takeUnretainedValue()
                 owner.action?()
                 return noErr
             }
         }, 1, &event, Unmanaged.passUnretained(self).toOpaque(), &handler)
         guard result == noErr else { return false }
-        guard RegisterEventHotKey(UInt32(kVK_ANSI_4), UInt32(cmdKey | shiftKey), Self.id,
-                                  GetApplicationEventTarget(), OptionBits(kEventHotKeyExclusive), &key) == noErr
+        guard RegisterEventHotKey(keyCode, modifiers, identifier,
+                                  GetApplicationEventTarget(), identifier.id == Self.id.id ? OptionBits(kEventHotKeyExclusive) : 0, &key) == noErr
         else { stop(); return false }
         self.action = action
         return true
