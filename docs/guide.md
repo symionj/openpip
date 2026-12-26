@@ -15,13 +15,13 @@ Press **⌘⇧4** or click the menu bar icon again to add another pin. You can s
 
 Hover over a pin and click **−**. Its app icon appears in a bubble at the top right of that display. More bubbles stack below it. Drag a bubble and release it to snap to the nearest corner. Click it to restore the pin at its previous size and position.
 
-Press **⌃⌥M** (Control + Option + M) to minimize all open pins. If every pin is already a bubble, the same shortcut restores them all. You can also right-click the menu bar icon and choose **Minimize All Pins** or **Restore All Pins**. The shortcut is only registered while you have pins. If it’s unavailable, use the menu.
+Tap **Control + Option (⌃⌥)** together and release both within half a second to minimize all open pins. If every pin is already a bubble, the same shortcut restores them all. You can also right-click the menu bar icon and choose **Minimize All Pins** or **Restore All Pins**. The shortcut is active only while you have pins. It skips long holds and other key combinations. Use the menu if Accessibility is off or VoiceOver is running.
 
 Minimizing keeps the capture running. Close a pin to stop its capture.
 
 ## Watch for Changes
 
-An orange dot in the top-right corner of a pin or bubble means the selected area changed and then stayed still for about a second. Click the pin or open its bubble to clear the dot. To turn watching off or on, right-click the menu bar icon, choose a pin and click **Watch for Changes**. New pins start with it on.
+A blue dot in the top-right corner of a pin or bubble means the selected area changed and then stayed still for about a second. Click the pin or open its bubble to clear the dot. To turn watching off or on, right-click the menu bar icon, choose a pin and click **Watch for Changes**. New pins start with it on.
 
 openpip compares a small grid of pixels on your Mac. It uses no AI, saves no pictures to disk and sends no notifications. Continuous motion like video is usually ignored. A nearly still video can trigger the dot, and very small or fast changes can be missed. For the best results, pin just the part you want to watch.
 

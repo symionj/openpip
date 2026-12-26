@@ -112,13 +112,13 @@ private final class ChangeDot: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     func attach(to view: NSView, inset: CGFloat) {
-        frame = CGRect(x: view.bounds.width - inset - 12, y: view.bounds.height - inset - 12,
-                       width: 12, height: 12)
+        frame = CGRect(x: view.bounds.width - inset - 18, y: view.bounds.height - inset - 18,
+                       width: 18, height: 18)
         autoresizingMask = [.minXMargin, .minYMargin]
         wantsLayer = true
-        layer?.backgroundColor = NSColor.systemOrange.cgColor
-        layer?.cornerRadius = 6
-        layer?.borderWidth = 1.5
+        layer?.backgroundColor = NSColor.systemBlue.cgColor
+        layer?.cornerRadius = 9
+        layer?.borderWidth = 2
         layer?.borderColor = NSColor.white.cgColor
         setAccessibilityElement(true)
         setAccessibilityRole(.image)
@@ -187,13 +187,15 @@ final class Preview {
     func toggleBubble() {
         if let bubble {
             acknowledge()
+            finishCollapse()
             bubble.orderOut(nil)
             self.bubble = nil
             show()
             return
         }
         guard let screen = panel.screen ?? NSScreen.main else { return }
-        hide()
+        canvas.releaseInput()
+        if panel.isKeyWindow { panel.resignKey() }
         let rect = CGRect(x: 0, y: 0, width: 52, height: 52)
         let window = NSPanel(contentRect: rect, styleMask: [.borderless, .nonactivatingPanel],
                              backing: .buffered, defer: false)
@@ -229,7 +231,62 @@ final class Preview {
         window.contentView = circle
         bubble = window
         snap(on: screen, near: CGPoint(x: screen.frame.maxX, y: screen.frame.maxY))
+        animateMinimize(into: window)
         window.orderFrontRegardless()
+    }
+
+    // Animate the layers so the live crop and the bubble's drag target stay fixed.
+    private func animateMinimize(into window: NSPanel) {
+        guard panel.isVisible, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+              let source = canvas.layer, let icon = window.contentView?.layer else {
+            panel.orderOut(nil)
+            return
+        }
+        panel.ignoresMouseEvents = true
+        panel.hasShadow = false
+        source.removeAnimation(forKey: "pinLift")
+        let target = panel.convertPoint(fromScreen: CGPoint(x: window.frame.midX, y: window.frame.midY))
+        let bounds = canvas.bounds
+        let x = min(bounds.maxX, max(0, target.x)) - bounds.width * source.anchorPoint.x
+        let y = min(bounds.maxY, max(0, target.y)) - bounds.height * source.anchorPoint.y
+        let shrink = CABasicAnimation(keyPath: "transform")
+        shrink.fromValue = NSValue(caTransform3D: CATransform3DIdentity)
+        shrink.toValue = NSValue(caTransform3D: CATransform3DScale(CATransform3DMakeTranslation(x, y, 0), 0.001, 0.001, 1))
+        shrink.duration = 0.19
+        shrink.timingFunction = CAMediaTimingFunction(controlPoints: 0.45, 0, 0.75, 0.45)
+        shrink.fillMode = .forwards
+        shrink.isRemovedOnCompletion = false
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { [weak self, weak window] in
+            Task { @MainActor in
+                guard let self, let window, self.bubble === window else { return }
+                self.finishCollapse()
+            }
+        }
+        source.add(shrink, forKey: "collapse")
+        CATransaction.commit()
+
+        // A quick squash and rebound, centered even when AppKit anchors at zero.
+        let pop = CAKeyframeAnimation(keyPath: "transform")
+        let sizes: [(CGFloat, CGFloat)] = [(0.01, 0.01), (1, 0.9), (0.87, 1), (1, 0.96), (1, 1)]
+        pop.values = sizes.map { sx, sy in
+            var t = CATransform3DMakeScale(sx, sy, 1)
+            t.m41 = icon.bounds.width * (0.5 - icon.anchorPoint.x) * (1 - sx)
+            t.m42 = icon.bounds.height * (0.5 - icon.anchorPoint.y) * (1 - sy)
+            return NSValue(caTransform3D: t)
+        }
+        pop.keyTimes = [0, 0.38, 0.64, 0.84, 1]
+        pop.timingFunctions = Array(repeating: CAMediaTimingFunction(name: .easeOut), count: 4)
+        pop.beginTime = icon.convertTime(CACurrentMediaTime(), from: nil) + 0.12
+        pop.fillMode = .backwards
+        pop.duration = 0.34
+        icon.add(pop, forKey: "bubblePop")
+    }
+
+    private func finishCollapse() {
+        panel.orderOut(nil)
+        canvas.layer?.removeAnimation(forKey: "collapse")
+        panel.hasShadow = true
     }
 
     private func snap(on screen: NSScreen, near point: CGPoint) {
@@ -342,6 +399,7 @@ final class Preview {
         }
     }
     func dismiss() {
+        if isBubble { finishCollapse() }
         bubble?.orderOut(nil)
         bubble = nil
         canvas.disableInteraction()

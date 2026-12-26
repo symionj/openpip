@@ -241,7 +241,7 @@ func checkActivity() {
 }
 
 @MainActor
-func checkBubbles(_ screen: NSScreen) {
+func checkBubbles(_ screen: NSScreen) async {
     let box = CGRect(x: 80, y: 80, width: 320, height: 220)
     let a = Preview(screen: screen, selection: box, onClose: {}, onReselect: {})
     let b = Preview(screen: screen, selection: box, avoiding: [a.frame], onClose: {}, onReselect: {})
@@ -249,22 +249,35 @@ func checkBubbles(_ screen: NSScreen) {
     b.otherBubbles = { [weak a] in a?.isBubble == true ? [a!.frame] : [] }
     let originals = [a.frame, b.frame]
     a.show()
-    let controls = NSApp.windows.first { $0.title == "Live Preview" && $0.isVisible }?.contentView?.subviews.flatMap(\.subviews)
+    let source = NSApp.windows.first { $0.title == "Live Preview" && $0.isVisible }!
+    try? await Task.sleep(for: .milliseconds(180))
+    let controls = source.contentView?.subviews.flatMap(\.subviews)
     let minus = controls?.first { $0.toolTip == "Minimize to bubble" } as? NSButton
     minus?.performClick(nil)
     check(a.isBubble, "Minus minimizes one pin")
+    let firstBubble = NSApp.windows.first { $0.title == "Minimized Pin" && $0.frame == a.frame }!
+    if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+        check(firstBubble.contentView?.layer?.animation(forKey: "bubblePop") != nil, "Bubble pops")
+        check(source.ignoresMouseEvents, "Collapsing preview cannot forward clicks")
+    }
+    try? await Task.sleep(for: .milliseconds(570))
+    check(!source.isVisible && firstBubble.isVisible, "Collapse finishes with just the bubble")
     b.show()
-    let shortcut = AreaShortcut(minimize: true)
-    check(shortcut.start { Preview.toggleAll([a,b]) }, "Register minimize shortcut")
-    defer { shortcut.stop() }
+    func gesture(_ keys: [NSEvent.ModifierFlags], duration: Double = 0.25, extra: UInt32 = 0) -> Bool {
+        var tap = ModifierTap()
+        for flags in keys {
+            check(!tap.update(flags, at: 1, count: 0), "Wait for full release")
+        }
+        return tap.update([], at: 1 + duration, count: extra)
+    }
+    let pair: NSEvent.ModifierFlags = [.control, .option]
+    check(gesture([.option, pair, .control]), "Option first")
+    check(!gesture([.control]) && !gesture([.option]), "Single modifier ignored")
+    check(!gesture([.control, pair, .option], extra: 1), "Another key or click cancels")
+    check(!gesture([.control, pair, .option], duration: 0.75), "Long holds ignored")
+    check(!gesture([.control, pair, [.control,.option,.shift], pair]), "Extra modifier cancels")
     func toggle() {
-        var event: EventRef?
-        var id = AreaShortcut.minimizeID
-        CreateEvent(nil, OSType(kEventClassKeyboard), UInt32(kEventHotKeyPressed), GetCurrentEventTime(), 0, &event)
-        defer { ReleaseEvent(event) }
-        SetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
-                          MemoryLayout<EventHotKeyID>.size, &id)
-        SendEventToEventTarget(event, GetApplicationEventTarget())
+        if gesture([.control, pair, .option]) { Preview.toggleAll([a,b]) }
     }
     toggle()
     check(a.isBubble && b.isBubble && !a.frame.intersects(b.frame), "Stack minimized pins")
@@ -277,6 +290,9 @@ func checkBubbles(_ screen: NSScreen) {
         for _ in 0..<3 { pin.observe(nil) }
     }
     check(dot.isHidden, "Start with no dot")
+    check(dot.frame.size == CGSize(width: 18, height: 18) &&
+          dot.layer?.backgroundColor == NSColor.systemBlue.cgColor &&
+          dot.layer?.borderColor == NSColor.white.cgColor, "Larger blue dot with white outline")
     change(a)
     check(a.hasChange && !dot.isHidden && !b.hasChange, "Show dot only on changed bubble")
     b.watching = false
@@ -302,7 +318,9 @@ func checkBubbles(_ screen: NSScreen) {
     check(!a.isBubble && b.isBubble && a.frame == originals[0], "Click restores only one pin")
     toggle()
     toggle()
-    check(!a.isBubble && !b.isBubble && [a.frame, b.frame] == originals, "Restore both")
+    try? await Task.sleep(for: .milliseconds(300))
+    check(!a.isBubble && !b.isBubble && [a.frame, b.frame] == originals && source.isVisible &&
+          !source.ignoresMouseEvents, "Rapid restore cancels the collapse")
     a.watching = false
     a.watching = true
     change(a)
@@ -328,7 +346,7 @@ MainActor.assumeIsolated {
         checkActivity()
         if !CommandLine.arguments.contains("--skip-shortcut") { checkShortcut() }
         guard let s = NSScreen.main else { exit(1) }
-        if CommandLine.arguments.contains("--bubbles") { checkBubbles(s); exit(0) }
+        if CommandLine.arguments.contains("--bubbles") { await checkBubbles(s); exit(0) }
         let picker = Picker()
         var canceled = false
         picker.start { screen, _ in canceled = screen == nil }

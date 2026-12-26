@@ -6,8 +6,8 @@
 <key>CFBundleName</key><string>openpip</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>openpip</string>
-<key>CFBundleShortVersionString</key><string>1.15.0</string>
-<key>CFBundleVersion</key><string>27</string>
+<key>CFBundleShortVersionString</key><string>1.15.2</string>
+<key>CFBundleVersion</key><string>29</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>LSUIElement</key><true/>
 <key>NSScreenCaptureUsageDescription</key><string>openpip uses screen access to show the area you select in a floating live preview. No video is saved.</string>

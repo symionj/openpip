@@ -7,7 +7,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var icon: NSStatusItem!
     private let picker = Picker()
     private let shortcut = AreaShortcut()
-    private let minimizeShortcut = AreaShortcut(minimize: true)
+    private let minimizeShortcut = ModifierShortcut()
     private var pins: [PinSession] = []
     private var pending: PinSession?
     private var generation = 0
@@ -165,11 +165,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         menu.addItem(.separator())
         if !pins.isEmpty {
-            add(pins.allSatisfy { $0.panel.isBubble } ? "Restore All Pins" : "Minimize All Pins", #selector(toggleAll))
-            if minimizeShortcut.registered {
-                menu.items.last?.keyEquivalent = "m"
-                menu.items.last?.keyEquivalentModifierMask = [.control, .option]
-            }
+            let title = pins.allSatisfy { $0.panel.isBubble } ? "Restore All Pins" : "Minimize All Pins"
+            let hint = minimizeShortcut.available ? "    ⌃⌥" : ""
+            add(title + hint, #selector(toggleAll))
         }
         for (index, pin) in pins.enumerated() {
             let sub = NSMenu()
@@ -185,7 +183,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             command("Refresh Preview", #selector(refreshPreview(_:)))
             command("Watch for Changes", #selector(toggleWatch(_:)))
             sub.items.last?.state = pin.panel.watching ? .on : .off
-            sub.items.last?.toolTip = "An orange dot marks a change after motion settles. Click the pin or bubble to clear it."
+            sub.items.last?.toolTip = "A blue dot marks a change after motion settles. Click the pin or bubble to clear it."
             if checkingPicture { command("Checking Picture…", nil) }
             else { command("Check for Picture Changes", #selector(checkPicture(_:))) }
             sub.addItem(.separator())
@@ -346,7 +344,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         New pins start interactive when Accessibility is allowed. Click a text field to type. Click the green pointer for view-only mode. Drag a corner to resize.
 
-        Click minus to make a bubble. Drag it to a corner or click to restore. Use ⌃⌥M or the menu to minimize or restore all pins.
+        Click minus to make a bubble. Drag it to a corner or click to restore. Tap and release Control + Option or use the menu to minimize or restore all pins.
 
         Choose Drag Sensitivity in the menu. Hold until the hand appears to move the pin. In Instant mode, dragging always moves the pin. Choose a timed mode to select text or scrub a video.
 

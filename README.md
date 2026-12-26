@@ -12,8 +12,8 @@ Keep part of a window on top. Pin a video and a chat side by side, then click, s
 ## What you can do
 
 - **Pin multiple areas.** Keep a chat beside a video, or pin two parts of the same window.
-- **Minimize to bubbles.** Click **−** on a pin and drag its bubble to a corner. Click to restore it. Press **⌃⌥M** to minimize or restore all pins.
-- **Watch for changes.** An orange dot appears on a pin or bubble when the picture changes and settles. Click to clear it. Continuous motion is usually ignored.
+- **Minimize to bubbles.** Click **−** on a pin and drag its bubble to a corner. Click to restore it. Tap and release **Control + Option (⌃⌥)** to minimize or restore all pins.
+- **Watch for changes.** A blue dot appears on a pin or bubble when the picture changes and settles. Click to clear it. Continuous motion is usually ignored.
 
 ## Quick start
 
@@ -67,9 +67,9 @@ Leave other apps running. Pause for any permission prompts I need to approve.
   and unminimized. Test clicks, scrolling and typing with the green pointer.
 - Show me how to drag the dotted handle, resize a corner and add another pin.
   Click − to minimize, drag the bubble to a corner and click to restore.
-  Test Control + Option + M to minimize and restore all pins.
+  Test tapping and releasing Control + Option together to minimize and restore all pins.
 - Show me Watch for Changes in a pin’s menu. Change some text in the original
-  window and let it settle. Check for the orange dot on the pin or bubble.
+  window and let it settle. Check for the blue dot on the pin or bubble.
   Click to clear it. Continuous motion like video is usually ignored.
 - Try moving content on another desktop. If it looks frozen, use the pin’s
   Check for Picture Changes and Refresh Preview commands and review Keep Live.
