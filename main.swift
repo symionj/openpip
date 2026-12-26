@@ -14,7 +14,8 @@ final class Pinlight: NSObject, NSApplicationDelegate {
     private var launching = false
     private var checkingPicture = false
     private let livePreferences = LivePreferences(defaults: .standard)
-    private var prepared = [String: NSRunningApplication]()
+    private var launchCheck: Task<Void, Never>?
+    private var offered = Set<NSRunningApplication>()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         icon = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -33,6 +34,10 @@ final class Pinlight: NSObject, NSApplicationDelegate {
         if CommandLine.arguments.contains("--check-access") {
             print("Screen:",CGPreflightScreenCaptureAccess(),"Control:",AXIsProcessTrusted())
             fflush(stdout)
+        } else {
+            center.addObserver(self, selector: #selector(appLaunched(_:)),
+                               name: NSWorkspace.didLaunchApplicationNotification, object: nil)
+            scheduleLiveCheck()
         }
     }
 
@@ -110,57 +115,21 @@ final class Pinlight: NSObject, NSApplicationDelegate {
         }
         add("Pin Browser Tab in New Window…", #selector(pinTab))
         menu.items.last?.toolTip = "Option-click Pinlight with a Chrome or Safari tab open. Moves the tab to its own window."
-        let apps = NSMenu()
-        let saved = livePreferences.saved
-        let choices = LiveApp.choices(saved: Set(saved.keys))
-        for item in choices {
-            let enabled = saved[item.id] != nil
-            let active = prepared[item.id]?.isTerminated == false
-            if enabled && !active && item.running.isEmpty {
-                add("Open \(item.name) with Keep Live", #selector(openSaved(_:)))
-                menu.items.last?.representedObject = item.url
-            }
-            let entry = apps.addItem(withTitle: item.name, action: nil, keyEquivalent: "")
-            entry.image = NSWorkspace.shared.icon(forFile: item.url.path)
-            entry.image?.size = NSSize(width: 16, height: 16)
-            entry.toolTip = item.url.path
-            entry.state = enabled ? .on : .off
-            let actions = NSMenu()
-            entry.submenu = actions
-            func command(_ title: String, _ action: Selector) -> NSMenuItem {
-                let command = actions.addItem(withTitle: title, action: action, keyEquivalent: "")
-                command.target = self
-                command.representedObject = item.url
-                return command
-            }
-            let remember = command("Remember for This App", #selector(rememberLive(_:)))
-            remember.state = enabled ? .on : .off
-            remember.toolTip = "Use Keep Live when you open this app from Pinlight. May use more battery."
-            actions.addItem(.separator())
-            if active {
-                actions.addItem(withTitle: "Started with Keep Live", action: nil, keyEquivalent: "")
-                if !enabled {
-                    actions.addItem(withTitle: "Ends when you quit \(item.name)", action: nil, keyEquivalent: "")
-                }
-            } else {
-                let closed = item.running.isEmpty
-                let verb = closed ? "Open" : "Restart"
-                if closed && !enabled {
-                    _ = command("Open Normally", #selector(openNormally(_:)))
-                }
-                let title = enabled ? "\(verb) with Keep Live…" : "\(verb) with Keep Live Once…"
-                _ = command(title, #selector(prepareApp(_:)))
+        menu.addItem(.separator())
+        let enabled = livePreferences.enabled
+        if launching {
+            add("Applying Keep Live…")
+        } else {
+            add("Keep Live", #selector(toggleLive), enabled)
+            menu.items.last?.toolTip = "Keeps every pin updating. Pinlight asks before restarting compatible apps."
+            let plan = LiveApp.plan(enabled: enabled)
+            if !plan.restarts.isEmpty {
+                add("Review Pending Restarts…", #selector(reviewLive))
+            } else if !plan.skipped.isEmpty {
+                add("Review Skipped Apps…", #selector(reviewLive))
             }
         }
-        for (id, name) in saved where !choices.contains(where: { $0.id == id }) {
-            let forget = apps.addItem(withTitle: "Forget \(name) (Unavailable)", action: #selector(forgetLive(_:)), keyEquivalent: "")
-            forget.target = self
-            forget.representedObject = id
-        }
-        if !apps.items.isEmpty {
-            add("Keep Apps Live Across Desktops")
-            menu.items.last?.submenu = apps
-        }
+        menu.addItem(.separator())
         if pin != nil {
             if checkingPicture {
                 add("Checking Picture…")
@@ -227,82 +196,85 @@ final class Pinlight: NSObject, NSApplicationDelegate {
         }
     }
 
-    @objc private func openSaved(_ sender: NSMenuItem) {
-        guard !launching, let url = sender.representedObject as? URL, let item = LiveApp(url),
-              livePreferences.saved[item.id] != nil else { return }
-        launch(item, current: nil, keepLive: true)
+    @objc private func appLaunched(_ notification: Notification) {
+        guard let process = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+              process.activationPolicy != .prohibited, let url = process.bundleURL,
+              !url.path.contains(".app/Contents/"), LiveApp(url) != nil else { return }
+        scheduleLiveCheck()
     }
 
-    @objc private func forgetLive(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? String else { return }
-        livePreferences.set(false, id: id, name: "")
-    }
-
-    @objc private func rememberLive(_ sender: NSMenuItem) {
-        guard let url = sender.representedObject as? URL, let item = LiveApp(url) else { return }
-        let enabled = livePreferences.saved[item.id] == nil
-        livePreferences.set(enabled, id: item.id, name: item.name)
-        if enabled && prepared[item.id]?.isTerminated != false {
-            prepare(item)
+    private func scheduleLiveCheck() {
+        guard livePreferences.enabled else { return }
+        launchCheck?.cancel()
+        launchCheck = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled, let self, livePreferences.enabled else { return }
+            guard !launching, !picker.isActive, NSApp.modalWindow == nil else {
+                scheduleLiveCheck()
+                return
+            }
+            review(enabled: true, automatic: true)
         }
     }
 
-    @objc private func openNormally(_ sender: NSMenuItem) {
-        guard !launching, let url = sender.representedObject as? URL, let item = LiveApp(url),
-              livePreferences.saved[item.id] == nil else { return }
-        launch(item, current: nil, keepLive: false)
-    }
+    @objc private func toggleLive() { review(enabled: !livePreferences.enabled) }
+    @objc private func reviewLive() { review(enabled: livePreferences.enabled) }
 
-    @objc private func prepareApp(_ sender: NSMenuItem) {
-        guard let url = sender.representedObject as? URL, let item = LiveApp(url) else { return }
-        prepare(item)
-    }
-
-    private func prepare(_ item: LiveApp) {
+    private func review(enabled: Bool, automatic: Bool = false) {
         guard !launching else { return }
-        let running = item.running
-        if let active = prepared[item.id], !active.isTerminated {
-            alert("\(item.name) started with background drawing", "Keep the window open and unminimized. For a browser tab, keep the tab selected in its own window. Protected video and some apps can still pause.")
+        var plan = LiveApp.plan(enabled: enabled)
+        offered = offered.filter { !$0.isTerminated }
+        if automatic {
+            plan.restarts.removeAll { offered.contains($0.process) }
+            guard !plan.restarts.isEmpty else { return }
+        }
+        let skipped = plan.skipped.isEmpty ? "" :
+            "\n\nSkipped multiple copies, special launches or apps we couldn’t verify — " + plan.skipped.joined(separator: ", ")
+        guard !plan.restarts.isEmpty else {
+            livePreferences.enabled = enabled
+            if !skipped.isEmpty { alert("No apps to restart", skipped.trimmingCharacters(in: .whitespacesAndNewlines)) }
             return
         }
-        guard running.count <= 1 else {
-            alert(item.name, LiveApp.Problem.multiple.localizedDescription)
-            return
-        }
-        let current = running.first
-        let action = current == nil ? "Open" : "Restart"
         let prompt = NSAlert()
-        prompt.messageText = "\(action) \(item.name) for live previews?"
-        let saved = livePreferences.saved[item.id] != nil
-        var message = saved
-            ? "Keep Live is saved for launches from Pinlight. Opening the app from the Dock is unchanged."
-            : "Keep Live applies only until you quit this app."
-        message += " It asks the app to keep drawing on other desktops and can use more battery."
-        if current != nil {
-            message += "\n\nSave your work first. All \(item.name) windows will close."
-            if item.browser { message += " Pinlight will request tab restore. Private tabs and unsaved forms can be lost." }
+        prompt.messageText = enabled ? "Restart apps to use Keep Live?" : "Restart apps to turn off Keep Live?"
+        let names = plan.restarts.map { $0.app.name }.joined(separator: ", ")
+        var message = "Pinlight will close and reopen these apps — " + names + ".\n\nSave your work first. Unsaved changes and private tabs may be lost."
+        if plan.restarts.contains(where: { $0.app.browser }) {
+            message += " Pinlight will ask browsers to restore tabs."
         }
-        message += "\n\nOnce the app opens, select the area to pin."
+        if enabled { message += "\n\nKeeping windows live on other desktops can use more battery." }
+        message += "\n\nChoose Later to save the setting without closing any apps." + skipped
         prompt.informativeText = message
-        prompt.addButton(withTitle: saved ? "Later" : "Cancel")
-        prompt.addButton(withTitle: "\(action) \(item.name)")
+        prompt.addButton(withTitle: "Later")
+        prompt.addButton(withTitle: "Restart Listed Apps")
+        prompt.addButton(withTitle: automatic ? "Turn Off Keep Live" : "Cancel").keyEquivalent = automatic ? "" : "\u{1b}"
         NSApp.activate(ignoringOtherApps: true)
         let choice = prompt.runModal()
+        if choice == .alertThirdButtonReturn {
+            if automatic { review(enabled: false) }
+            return
+        }
+        guard choice == .alertFirstButtonReturn || choice == .alertSecondButtonReturn else { return }
+        livePreferences.enabled = enabled
+        offered.formUnion(plan.restarts.map(\.process))
         guard choice == .alertSecondButtonReturn else { return }
-        launch(item, current: current, keepLive: true)
-    }
-
-    private func launch(_ item: LiveApp, current: NSRunningApplication?, keepLive: Bool) {
         launching = true
         Task {
             defer { launching = false }
-            do {
-                let opened = try await item.start(restarting: current, keepLive: keepLive)
-                prepared[item.id] = keepLive ? opened : nil
-                if let current, pin?.target.pid == current.processIdentifier { stop() }
-            } catch {
-                alert("Couldn’t start \(item.name)", error.localizedDescription)
+            var errors = [String]()
+            for restart in plan.restarts {
+                do {
+                    let opened = try await restart.app.start(restarting: restart.process, keepLive: enabled)
+                    offered.insert(opened)
+                    if pin?.target.pid == restart.process.processIdentifier { stop() }
+                    if LiveApp.mode(pid: opened.processIdentifier) != enabled {
+                        errors.append(restart.app.name + " — couldn’t confirm the new setting.")
+                    }
+                } catch {
+                    errors.append(restart.app.name + " — " + error.localizedDescription)
+                }
             }
+            if !errors.isEmpty { alert("Some apps need attention", errors.joined(separator: "\n")) }
         }
     }
 
@@ -321,9 +293,11 @@ final class Pinlight: NSObject, NSApplicationDelegate {
         alert("How to pin an area", """
         \(shortcut.registered ? "Press ⌘⇧4 or click Pinlight." : "Click Pinlight in the menu bar.") Drag a box to pin an area. Esc cancels.
 
-        Drag the preview to move it or a corner to resize. Click the pointer to interact.
+        New pins start interactive when Accessibility is allowed. Click a text field to type. Click the green pointer for view-only mode. Drag a corner to resize.
 
-        Switching desktops? Choose “Keep Apps Live Across Desktops” and an app. Select “Remember for This App” to add a shortcut when it’s closed. Launch it from Pinlight each time.
+        While interacting, hold still until the hand appears, then drag to move the pin. Drag right away to select text or scrub a video. Option-drag moves the pin instantly.
+
+        Keep Live starts on for supported apps. Pinlight asks before restarting any apps. Choose “Review Pending Restarts” to apply a change later.
         """)
     }
 
@@ -402,6 +376,7 @@ final class Pinlight: NSObject, NSApplicationDelegate {
                 onReselect:{ [weak self] in self?.selectArea() })
             panel.setCrop(crop)
             let candidate = PinSession(panel:panel, target:target, name:tab == nil ? name : name + " tab", filter:filter)
+            candidate.keepLive = { [weak self] in self?.livePreferences.enabled == true }
             pending = candidate
             candidate.onUserStop = { [weak self, weak candidate] in
                 guard let self, let candidate, self.pin === candidate else { return }

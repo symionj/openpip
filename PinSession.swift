@@ -14,6 +14,7 @@ final class PinSession {
     private var retry: Task<Void, Never>?
     private var lastRetry: TimeInterval?
     private var closed = false
+    var keepLive: () -> Bool = { true }
     var onUserStop: (() -> Void)?
 
     private func streamCode(_ error: Error) -> SCStreamError.Code? {
@@ -45,6 +46,7 @@ final class PinSession {
         startError = nil
         defer { connecting = false }
         let next = Feed(panel) { [weak self] in self?.interrupted($0) }
+        next.keepLive = { [weak self] in self?.keepLive() == true }
         feed = next
         do {
             try await next.start(filter, area: nil)
@@ -103,6 +105,7 @@ final class PinSession {
 
     private func showRetry() {
         if target.frame() == nil {
+            panel.setTarget(nil)
             panel.interrupt("Closed · Reselect") { [weak self] in self?.panel.reselect() }
         } else {
             panel.interrupt("Stopped · Retry") { [weak self] in self?.reconnect() }

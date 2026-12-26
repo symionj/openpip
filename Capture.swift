@@ -135,8 +135,14 @@ final class Feed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
     }
     // When an app becomes inactive the stream can go idle. Ask for a fresh
     // sample from the exact same filter, never from the desktop underneath.
-    @MainActor private func recoverFrame() async {
-        guard let stream, let filter, let configuration, !receivingFrames else { return }
+    @MainActor var keepLive: () -> Bool = { true }
+    @MainActor private var recovering = false
+    @MainActor private func recoverFrame(minimumIdle: Double = 1.5) async {
+        guard let stream, let filter, let configuration, !recovering else { return }
+        let idle = clockLock.withLock { ProcessInfo.processInfo.systemUptime - lastUpdate }
+        guard idle >= minimumIdle else { return }
+        recovering = true
+        defer { recovering = false }
         let started = ProcessInfo.processInfo.systemUptime
         guard let sample = try? await SCScreenshotManager.captureSampleBuffer(contentFilter:filter,configuration:configuration),
               sample.isValid, sample.imageBuffer != nil, self.stream === stream, !Task.isCancelled else {return}
@@ -205,10 +211,20 @@ final class Feed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
         guard stream != nil else {try? await session.stopCapture();return}
         configuration = config
         recovery = Task { [weak self] in
-            while !Task.isCancelled && self != nil {
-                try? await Task.sleep(for:.seconds(3))
-                guard !Task.isCancelled else {return}
-                await self?.recoverFrame()
+            // Use the same window for every app, including native Mac apps.
+            // Let regular frames win. Only poll quickly during user input.
+            var lastCheck = ProcessInfo.processInfo.systemUptime
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(100))
+                guard !Task.isCancelled, let self else { return }
+                let now = ProcessInfo.processInfo.systemUptime
+                let fast = self.preview?.recentlyInteracted == true
+                let away = self.preview?.sourceAway == true
+                let live = (fast || away) && self.keepLive()
+                let interval = live ? (fast ? 0.09 : 0.5) : 3.0
+                guard now - lastCheck >= interval else { continue }
+                lastCheck = now
+                await self.recoverFrame(minimumIdle: live ? (fast ? 0.065 : 0.35) : 1.5)
             }
         }
     }

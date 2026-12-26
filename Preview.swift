@@ -60,6 +60,10 @@ final class Preview {
     private let canvas: PreviewCanvas
     var video: AVSampleBufferDisplayLayer { canvas.video }
     var sourceSize: CGSize? { canvas.sourceSize }
+    var recentlyInteracted: Bool {
+        ProcessInfo.processInfo.systemUptime - canvas.lastInput < 1.2
+    }
+    var sourceAway: Bool { canvas.sourceAway }
 
     init(screen: NSScreen, selection: CGRect, onClose: @escaping () -> Void,
          onReselect: @escaping () -> Void) {
@@ -215,6 +219,8 @@ private final class PreviewCanvas: NSView {
     private var interactive = false
     var inputEnabled: Bool { interactive && interruption == nil }
     private var target: WindowTarget?
+    private(set) var lastInput = -Double.infinity
+    private(set) var sourceAway = false
     var sourceSize: CGSize? { target?.frame()?.size }
     private var stretch: Stretch?
     private var restoreFrame: CGRect?
@@ -323,6 +329,8 @@ private final class PreviewCanvas: NSView {
     func setTarget(_ value: WindowTarget?) {
         disableInteraction()
         target = value
+        // Only a new pin gets the default. Reconnects keep the user's choice.
+        interactive = value != nil && WindowTarget.setPoint != nil && AXIsProcessTrusted()
         updateInteractionButton()
     }
     var onReturn: (() -> Void)?
@@ -331,7 +339,6 @@ private final class PreviewCanvas: NSView {
     private var monitor: Task<Void,Never>?
     private let notice = PreviewButton()
     var liveCheck: (() -> Bool)?
-    private var away = false
     private var interruption: String?
     private var retry: (() -> Void)?
     private func canSendInput(to state: WindowTarget.State?) -> Bool {
@@ -351,17 +358,38 @@ private final class PreviewCanvas: NSView {
         self.retry = retry
         updateNotice()
         missingChecks = 0
-        away = false
+        sourceAway = false
         updateInteractionButton()
     }
     private var clicked = false
     private var press: (target: WindowTarget, offset: CGPoint, count: Int)?
+
+    // A press is local until a release or early movement commits it to the app.
+    // Never send a mouse-down that we might later turn into a window move.
+    private var pendingDown: NSEvent?
+    private var holdTask: Task<Void, Never>?
+    private var grabAnchor: CGPoint?
+
+    private func cancelGrab() {
+        holdTask?.cancel()
+        holdTask = nil
+        pendingDown = nil
+        if grabAnchor != nil {
+            grabAnchor = nil
+            NSCursor.arrow.set()
+            updateOutline()
+        }
+    }
 
     private func updateOutline() {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         layer?.borderColor = (interactive ? NSColor.systemTeal : NSColor.white.withAlphaComponent(0.22)).cgColor
         layer?.borderWidth = interactive ? (clicked ? 2.5 : 1.5) : 1
+        if grabAnchor != nil {
+            layer?.borderColor = NSColor.systemMint.cgColor
+            layer?.borderWidth = 3
+        }
         CATransaction.commit()
     }
 
@@ -369,7 +397,7 @@ private final class PreviewCanvas: NSView {
         updateOutline()
         // Allow opting out even while waiting for the source to reconnect.
         let supported = interactive || (interruption == nil && target != nil && WindowTarget.setPoint != nil)
-        let tip = interactive ? "Turn interaction off" : "Turn interaction on to click, scroll and type"
+        let tip = interactive ? "Turn interaction off • Hold still, then drag anywhere to move the pin" : "Turn interaction on to click, scroll and type"
         let symbol = interactive ? "cursorarrow.click.2" : "cursorarrow"
         interactionButton.isEnabled = supported
         interactionButton.state = interactive ? .on : .off
@@ -431,13 +459,13 @@ private final class PreviewCanvas: NSView {
             return
         }
         let here = state?.onDesktop == true
-        let unavailable = state == nil || (!here && liveCheck?() != true)
-        let returned = here && away
-        away = unavailable
+        let returned = here && sourceAway
+        sourceAway = !here
         if !canSendInput(to: state) {
             // Never send new events to an unverified picture. Keep an existing
             // text focus through short gaps and still frames. A genuine loss
             // of focus, Escape or a missing source still releases it.
+            cancelGrab()
             endPress()
             if (state == nil || !clicked) && (clicked || window?.isKeyWindow == true) {
                 releaseInput()
@@ -460,6 +488,7 @@ private final class PreviewCanvas: NSView {
     override var acceptsFirstResponder: Bool { inputEnabled }
     override var needsPanelToBecomeKey: Bool { inputEnabled }
     func releaseInput() {
+        cancelGrab()
         endPress()
         clicked = false
         stretch = nil
@@ -483,6 +512,7 @@ private final class PreviewCanvas: NSView {
             if e.type == .keyDown {NSSound.beep()}
             return
         }
+        lastInput = ProcessInfo.processInfo.systemUptime
     }
     override func keyDown(with event:NSEvent) {forward(event)}
     override func keyUp(with event:NSEvent) {forward(event)}
@@ -522,45 +552,63 @@ private final class PreviewCanvas: NSView {
         return (target, point, offset)
     }
     override func mouseMoved(with event: NSEvent) {
-        guard press == nil, !event.modifierFlags.contains(.option),
+        guard pendingDown == nil, grabAnchor == nil, press == nil, !event.modifierFlags.contains(.option),
               let hit = destination(event) else { return }
         hit.target.pointer(.mouseMoved, at: hit.point, count: 0)
     }
     override func scrollWheel(with event:NSEvent) {
-        guard let hit = destination(event), let wheel = event.cgEvent?.copy() else {return}
+        guard pendingDown == nil, grabAnchor == nil, let hit = destination(event), let wheel = event.cgEvent?.copy() else {return}
         hit.target.send(wheel, at: hit.point)
+        lastInput = ProcessInfo.processInfo.systemUptime
     }
     override func mouseDown(with event:NSEvent) {
         guard let w = window else { return }
+        cancelGrab()
+        endPress()
         stretch = Stretch(w.frame,w.convertPoint(toScreen:event.locationInWindow))
         if stretch != nil { restoreFrame = nil; return }
-        if inputEnabled && !event.modifierFlags.contains(.option) {
-            guard let hit = destination(event) else { checkDesktop(); return }
-            focusInput()
-            endPress()
-            hit.target.pointer(.leftMouseDown, at: hit.point, count: event.clickCount)
-            press = (hit.target, hit.offset, event.clickCount)
-            if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                let ring = CAShapeLayer()
-                ring.path = CGPath(ellipseIn:CGRect(x:-12,y:-12,width:24,height:24),transform:nil)
-                ring.position = convert(event.locationInWindow,from:nil)
-                ring.fillColor = nil
-                ring.strokeColor = NSColor.systemTeal.cgColor
-                ring.lineWidth = 2
-                layer?.addSublayer(ring)
-                CATransaction.begin()
-                CATransaction.setCompletionBlock { ring.removeFromSuperlayer() }
-                let pulse = CABasicAnimation(keyPath:"transform.scale")
-                pulse.fromValue = 0.4
-                pulse.toValue = 1.3
-                pulse.duration = 0.23
-                ring.add(pulse,forKey:"pulse")
-                ring.opacity = 0
-                CATransaction.commit()
-            }
+        guard inputEnabled && !event.modifierFlags.contains(.option) else {
+            moveOrZoom(event)
             return
         }
-        moveOrZoom(event)
+        guard destination(event) != nil else { checkDesktop(); return }
+        pendingDown = event
+        holdTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(100))
+            guard !Task.isCancelled, let self, let down = self.pendingDown,
+                  self.inputEnabled, self.window?.isVisible == true else { return }
+            self.pendingDown = nil
+            self.grabAnchor = down.locationInWindow
+            self.updateOutline()
+            NSCursor.closedHand.set()
+        }
+    }
+
+    private func beginSourcePress(_ event: NSEvent) {
+        cancelGrab()
+        guard let hit = destination(event) else { return }
+        focusInput()
+        hit.target.pointer(.leftMouseDown, at: hit.point, count: event.clickCount)
+        lastInput = ProcessInfo.processInfo.systemUptime
+        press = (hit.target, hit.offset, event.clickCount)
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            let ring = CAShapeLayer()
+            ring.path = CGPath(ellipseIn:CGRect(x:-12,y:-12,width:24,height:24),transform:nil)
+            ring.position = convert(event.locationInWindow,from:nil)
+            ring.fillColor = nil
+            ring.strokeColor = NSColor.systemTeal.cgColor
+            ring.lineWidth = 2
+            layer?.addSublayer(ring)
+            CATransaction.begin()
+            CATransaction.setCompletionBlock { ring.removeFromSuperlayer() }
+            let pulse = CABasicAnimation(keyPath:"transform.scale")
+            pulse.fromValue = 0.4
+            pulse.toValue = 1.3
+            pulse.duration = 0.23
+            ring.add(pulse,forKey:"pulse")
+            ring.opacity = 0
+            CATransaction.commit()
+        }
     }
     func moveOrZoom(_ event:NSEvent) {
         guard let w = window else {return}
@@ -585,9 +633,23 @@ private final class PreviewCanvas: NSView {
         }
     }
     override func mouseDragged(with event:NSEvent) {
+        if let anchor = grabAnchor, let w = window {
+            let cursor = w.convertPoint(toScreen: event.locationInWindow)
+            let before = w.frame.origin
+            w.setFrameOrigin(CGPoint(x: cursor.x - anchor.x, y: cursor.y - anchor.y))
+            restoreFrame = restoreFrame?.offsetBy(dx: w.frame.minX - before.x, dy: w.frame.minY - before.y)
+            NSCursor.closedHand.set()
+            return
+        }
+        if let down = pendingDown {
+            let start = down.locationInWindow, now = event.locationInWindow
+            guard hypot(now.x - start.x, now.y - start.y) >= 4 else { return }
+            beginSourcePress(down)
+        }
         if let press {
             guard let hit = destination(event) else { return }
             hit.target.pointer(.leftMouseDragged, at: hit.point, count: press.count)
+            lastInput = ProcessInfo.processInfo.systemUptime
             self.press?.offset = hit.offset
             return
         }
@@ -596,6 +658,10 @@ private final class PreviewCanvas: NSView {
         w.setFrame(frame,display:true)
     }
     override func mouseUp(with event:NSEvent) {
+        if let down = pendingDown, destination(event) != nil {
+            beginSourcePress(down)
+        }
+        cancelGrab()
         if press != nil { endPress(at: destination(event)?.point) }
         stretch = nil
         fade(bounds.contains(convert(event.locationInWindow,from:nil)))
@@ -609,6 +675,7 @@ private final class PreviewCanvas: NSView {
         let fallback = CGPoint(x: frame.minX + max(0, min(press.offset.x, frame.width - 1)),
                                y: frame.minY + max(0, min(press.offset.y, frame.height - 1)))
         press.target.pointer(.leftMouseUp, at: point ?? fallback, count: press.count)
+        lastInput = ProcessInfo.processInfo.systemUptime
     }
     override func updateTrackingAreas() {
         super.updateTrackingAreas()

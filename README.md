@@ -8,10 +8,10 @@ Press **⌘⇧4** or click the menu bar icon. Draw a box inside one app window. 
 
 Pinlight uses the Mac screenshot shortcut while it’s running. Right-click the icon and uncheck **Use ⌘⇧4 for Pinlight** to give the shortcut back. Pinlight remembers your choice and leaves your Mac’s keyboard settings alone. If another app owns the shortcut, use the menu bar icon or free the shortcut and try again.
 
-- Each new preview starts **live and view-only**. Drag anywhere to move it, or double-click to zoom and restore.
-- Hover over the preview and click the **pointer** at the top to interact. When it turns green, you can click, drag, scroll, and click a text field to type. The blue outline stays on while interaction is selected. A thicker outline means you can type. Escape or clicking elsewhere releases the keyboard and keeps interaction on.
-- Click the pointer again to stop sending input. The picture keeps updating either way.
-- While interacting, drag the dotted handle or Option-drag anywhere to move the preview. Double-click the handle to zoom and restore.
+- Each new pin starts **interactive** when Accessibility is allowed and the window supports it. Otherwise it starts view-only. Click the pointer to request access.
+- A green pointer means you can click and scroll. Click a text field to type. Opening a pin leaves keyboard focus where it was. Escape or clicking elsewhere releases the keyboard.
+- Click the green pointer for **view-only** mode. Drag anywhere to move the pin or double-click to zoom and restore. Click the pointer again to interact. Reconnecting keeps your choice for that pin.
+- While interacting, **hold still for 0.1 seconds**, then drag when the closed hand appears to move the pin. A hold without a drag does nothing on the page. Click and release normally to interact, or drag immediately to select text or scrub video. You can also drag the dotted handle or Option-drag to move the preview instantly. Double-click the handle to zoom and restore.
 - Drag an edge or corner to resize. Hover for close and reselect buttons.
 - Draw a new box to replace your pin. If you cancel, miss the window, or the new picture fails to load, your previous pin comes back.
 - Right-click the menu bar icon to change icons, refresh, or enable Open at Login.
@@ -20,14 +20,15 @@ Pinlight only forwards keys while interaction is on, the preview has focus, and 
 
 ## Switching desktops and full-screen apps
 
-Most Mac apps work with a normal selection. Some browsers and desktop apps stop drawing a window when you switch desktops. For those apps, set up background drawing before you pin.
+**Keep Live is on by default.** Right-click Pinlight and click **Keep Live** to turn it off or back on for all supported apps. Pinlight saves this choice.
 
-1. Right-click Pinlight and choose **Keep Apps Live Across Desktops**, then choose an app. If an Electron app is missing, open it once and check the menu while it’s running.
-2. Choose **Remember for This App** to save your choice, or use **Keep Live Once** for one session. Everything starts off. Choosing **Later** keeps your saved choice without restarting anything.
-3. Save your work before confirming a restart. All windows for that app will close. Pinlight asks browsers to restore tabs, but private tabs and unsaved forms can be lost.
-4. Keep the source window open and unminimized. Select the area to pin. To test it, play something that moves, switch desktops and choose **Check for Picture Changes**. This compares the pinned area for about 2.5 seconds without saving images. A still page can look the same as a frozen one.
+- Pinlight checks running Chromium browsers and Electron apps at startup and checks again when compatible apps open. A change requires a restart only for apps running in the other mode. Quitting Pinlight alone does not change their mode.
+- Pinlight lists affected apps before closing anything. Save your work first. **Restart Listed Apps** closes and reopens them one at a time. Private tabs and unsaved work may be lost. Browser tab recovery is requested but not guaranteed.
+- **Later** saves your choice and leaves the apps running as they are. Choose **Review Pending Restarts** when ready. **Cancel** leaves the switch unchanged.
+- Open apps normally. Every pin uses the same automatic refresh fallback, including native Mac apps like WhatsApp. Pinlight asks for a fresh picture more often while you interact or while the source is on another desktop. If an app stops drawing, macOS may still return the same picture.
+- Pinlight skips apps with multiple running copies, custom browser sessions or unreadable launch options. The review dialog lists skipped apps.
 
-When a saved app is closed, use **Open [app] with Keep Live** in the main Pinlight menu. If the app is already running normally, choose **Restart with Keep Live** in its submenu. Launching from the Dock or Finder still works as usual. Pinlight never restarts apps on its own. Uncheck **Remember for This App** to remove the shortcut. An app already started with Keep Live keeps that setting until it quits.
+Keep the source window open and unminimized. To test it, play a video, switch desktops and choose **Check for Picture Changes**. A still page can look the same as a frozen one.
 
 Keep Live can use more battery. The menu uses the Chromium launch option `--disable-backgrounding-occluded-windows`. It lists supported browser families and running apps that look like Electron or Chromium apps. Each app decides whether to honor the option. Safari, protected video, minimized windows and apps that pause themselves may still stop updating.
 

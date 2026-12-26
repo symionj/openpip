@@ -54,15 +54,14 @@ func test() async -> Int32 {
         let suite = "Pinlight.SpaceTest." + UUID().uuidString
         let store = UserDefaults(suiteName: suite)!
         defer { store.removePersistentDomain(forName: suite) }
-        LivePreferences(defaults: store).set(true, id: live.id, name: live.name)
-        let saved = LivePreferences(defaults: UserDefaults(suiteName: suite)!).saved
+        let prefs = LivePreferences(defaults: store)
         let fullscreenSource = CommandLine.arguments.contains("--fullscreen-source")
         if fullscreenSource {
             driver.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             await wait(0.5)
         }
-        let config = live.configuration(restore: false, keepLive: saved[live.id] != nil)
+        let config = live.configuration(restore: false, keepLive: prefs.enabled)
         config.activates = !passive
         config.createsNewApplicationInstance = true
         config.arguments += ["--user-data-dir=" + profile.path, "--no-first-run", "--no-default-browser-check",
@@ -209,7 +208,7 @@ func test() async -> Int32 {
                       $0.identifier?.rawValue == "interactionToggle"
                   }) as? NSButton else { throw Failure.preview }
             let interaction = AXIsProcessTrusted() && toggle.isEnabled
-            if interaction { toggle.performClick(nil) }
+            if interaction && toggle.state != .on { throw Failure.staleInput }
             func mouse(_ type: NSEvent.EventType) -> NSEvent {
                 NSEvent.mouseEvent(with: type, location: .init(x: canvas.bounds.midX, y: canvas.bounds.midY),
                                    modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,

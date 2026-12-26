@@ -101,6 +101,8 @@ Task { @MainActor in
         await wait(0.35)
     }
     check(browser.isActive, "Test browser active for hover")
+    check(button.state == .on && !panel.isKeyWindow, "Interaction starts on without stealing focus")
+    button.performClick(nil)
     let offTitle = title()
     let start = CGPoint(x: 122, y: 120)
     canvas.mouseMoved(with: pointer(.mouseMoved, start))

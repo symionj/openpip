@@ -91,14 +91,13 @@ func checkKeepLive() {
     let defaults = UserDefaults(suiteName: suite)!
     defer { defaults.removePersistentDomain(forName: suite) }
     let prefs = LivePreferences(defaults: defaults)
-    check(prefs.saved.isEmpty, "Keep Live defaults to off")
-    prefs.set(true, id: "a", name: "A")
-    prefs.set(true, id: "b", name: "B")
+    check(prefs.enabled, "Keep Live defaults to on")
+    prefs.enabled = false
     let reopened = LivePreferences(defaults: UserDefaults(suiteName: suite)!)
-    check(reopened.saved == ["a":"A", "b":"B"], "Keep Live saved per app")
-    reopened.set(false, id: "a", name: "A")
-    check(prefs.saved == ["b":"B"], "Removing one choice keeps the other")
-    for item in LiveApp.choices(saved: []) {
+    check(!reopened.enabled, "Keep Live stays off after reopening")
+    reopened.enabled = true
+    check(prefs.enabled, "Keep Live can be re-enabled")
+    for item in LiveApp.choices() {
         check(item.configuration(restore: false, keepLive: false).arguments.isEmpty, "Normal launch")
         let live = item.configuration(restore: true, keepLive: true).arguments
         check(live.contains("--disable-backgrounding-occluded-windows"), "Background drawing requested")
@@ -240,7 +239,7 @@ MainActor.assumeIsolated {
         let toggle = canvas.subviews.flatMap(\.subviews).first {
             $0.identifier?.rawValue == "interactionToggle"
         } as! NSButton
-        check(toggle.image != nil && toggle.state == .off && !pv.canBecomeKey, "View-only by default")
+        check(toggle.image != nil && toggle.state == .off && !pv.canBecomeKey, "No interaction before a source is assigned")
         do {
             let content = try await SCShareableContent.currentProcess
             let w = content.windows.first { Int($0.windowID) == win.windowNumber }!
@@ -284,6 +283,10 @@ MainActor.assumeIsolated {
                     }
                 }
             }
+            let supported = AXIsProcessTrusted() && WindowTarget.setPoint != nil
+            check(!pv.isKeyWindow && pv.canBecomeKey == supported && toggle.state == (supported ? .on : .off),
+                  "Default interaction must leave keyboard focus alone")
+            print("PASS new pin defaults to interaction when supported without taking keyboard focus")
             try await verify(0, "Live before input")
             @MainActor func click(_ point: CGPoint) {
                 func mouse(_ type: NSEvent.EventType) -> NSEvent {
@@ -304,10 +307,6 @@ MainActor.assumeIsolated {
                 try await Task.sleep(for: .milliseconds(200))
                 check(canvas.hitTest(center) === toggle, "Pointer is reachable")
                 click(center)
-            }
-            if AXIsProcessTrusted() {
-                try await clickPointer()
-                check(toggle.state == .on && toggle.image != nil && pv.canBecomeKey, "Interactive")
             }
             corner.layer?.backgroundColor = NSColor(srgbRed: 0, green: 1, blue: 0, alpha: 1).cgColor
             try await verify(1, "Live while interacting")
@@ -335,7 +334,7 @@ MainActor.assumeIsolated {
             func interruption(_ code: SCStreamError.Code) -> NSError {
                 NSError(domain: SCStreamError.errorDomain, code: code.rawValue)
             }
-            let useInput = AXIsProcessTrusted()
+            let useInput = supported
             @MainActor func checkReconnect(_ channel: Int, _ label: String, enabled: Bool) async throws {
                 for _ in 0..<70 {
                     if toggle.isEnabled && notice.isHidden && session.feed?.receivingFrames == true { break }
@@ -346,13 +345,37 @@ MainActor.assumeIsolated {
                       "Reconnect respects the pointer choice without stealing focus")
                 try await verify(channel, label)
             }
-            if AXIsProcessTrusted() {
+            if useInput {
                 try await clickPointer()
                 let event = NSEvent.mouseEvent(with: .leftMouseDown,
                     location: CGPoint(x: canvas.bounds.midX, y: canvas.bounds.midY), modifierFlags: [],
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: pv.windowNumber,
                     context: nil, eventNumber: 2, clickCount: 1, pressure: 1)!
+                @MainActor func dragEvent(_ type: NSEvent.EventType, _ dx: CGFloat) -> NSEvent {
+                    NSEvent.mouseEvent(with: type, location: CGPoint(x: event.locationInWindow.x + dx, y: event.locationInWindow.y),
+                        modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: pv.windowNumber,
+                        context: nil, eventNumber: 3, clickCount: 1, pressure: 1)!
+                }
+                let original = pv.frame
                 canvas.mouseDown(with: event)
+                canvas.mouseDragged(with: dragEvent(.leftMouseDragged, 2))
+                try await Task.sleep(for: .milliseconds(160))
+                canvas.mouseDragged(with: dragEvent(.leftMouseDragged, -35))
+                canvas.mouseUp(with: dragEvent(.leftMouseUp, 0))
+                try await Task.sleep(for: .milliseconds(100))
+                check(abs(pv.frame.minX - original.minX + 35) < 1 && toggle.state == .on, "Hold moves the pin")
+                check(corner.downs.isEmpty && corner.ups.isEmpty, "Moving the pin never clicks the source")
+                pv.setFrame(original, display: true)
+                canvas.mouseDown(with: event)
+                canvas.mouseUp(with: dragEvent(.leftMouseUp, 0))
+                try await Task.sleep(for: .milliseconds(200))
+                check(corner.downs.count == 1 && corner.ups.count == 1, "Quick click still reaches the source")
+                corner.downs.removeAll()
+                corner.ups.removeAll()
+                print("PASS hold to move, no accidental clicks, quick click forwarded")
+                canvas.mouseDown(with: event)
+                canvas.mouseDragged(with: dragEvent(.leftMouseDragged, 8))
+                canvas.mouseDragged(with: dragEvent(.leftMouseDragged, 0))
                 for _ in 0..<40 {
                     if !corner.downs.isEmpty { break }
                     try await Task.sleep(for: .milliseconds(25))
@@ -415,6 +438,7 @@ MainActor.assumeIsolated {
             try await second.connect()
             panel.show()
             try await Task.sleep(for: .milliseconds(260))
+            check(toggle.state == (supported ? .on : .off) && !pv.isKeyWindow, "New pin resets prior opt-out")
             disposable?.close()
             disposable = nil
             for _ in 0..<45 {

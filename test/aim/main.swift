@@ -69,7 +69,6 @@ Task { @MainActor in
     }
     panel.setContentSize(CGSize(width: f.width * scale, height: f.height * scale))
     panel.center()
-    button.performClick(nil)
     check(button.state == .on, "Interaction enabled")
     if CommandLine.arguments.contains("--play") {
         while panel.isVisible && !browser.isTerminated { await wait(0.25) }
