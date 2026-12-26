@@ -79,3 +79,11 @@ Screen Recording permission is required for live previews. Accessibility is requ
 ## Known limits
 
 Command-click and Shift-click currently behave like plain clicks. Right-click menus and separate pop-up windows may be unavailable through a pin. For a custom browser profile, choose **Later** and check your session before restarting. Closing a selection after detaching a tab can leave it in its own window.
+
+## Updating your installed copy
+
+If you installed openpip in your home folder’s Applications folder, double-click **Update openpip.command** in the updated project folder. It builds the code in that folder, backs up the installed app, and restarts openpip. Open pins close during the restart. It does not download code.
+
+The updater uses an Apple Development certificate from your Mac. If you need one, open Xcode Settings, select Apple Accounts, sign in, select your team, then choose Manage Certificates → + → Apple Development. If you have several certificates, set OPENPIP_SIGN_IDENTITY to the one you want to use.
+
+The first switch from a temporary signature may require allowing Screen Recording and Accessibility again. Keep using the same signing identity for later updates. If the updater cannot find a certificate or the new build fails the installed signed app’s identity check, it leaves the installed app in place.
